@@ -1,70 +1,66 @@
 package io.github.chasedreaminfinity.voiceagent.engine
 
+import com.google.ai.edge.litertlm.ToolProvider
+import com.google.ai.edge.litertlm.ToolSet
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Fake LlmEngine that returns scripted token sequences without touching Android APIs. */
-private class FakeLlmEngine(private vararg val responses: String) : LlmEngine(null) {
-    private var callCount = 0
-    override fun generateStream(prompt: String) =
-        flowOf(*responses.getOrNull(callCount++)?.split(" ")?.toTypedArray() ?: arrayOf(""))
-}
-
+/**
+ * Tool-call dispatch is owned by the LiteRT-LM SDK now (`automaticToolCalling`
+ * inside `ConversationConfig`). These tests cover only the AgentEngine ↔
+ * LlmEngine wiring — that user input + history flow through unchanged. The
+ * actual tool round-trip is exercised on-device per the plan's Step 7.
+ */
 class AgentEngineTest {
+
+    private class CapturingLlm(private val response: String = "ok") : LlmEngine(null) {
+        var lastUserInput: String = ""
+        var lastHistory: List<Pair<String, String>> = emptyList()
+        var lastSystemInstruction: String? = null
+        override fun generateStream(
+            userInput: String,
+            history: List<Pair<String, String>>,
+            systemInstruction: String?,
+            tools: List<ToolProvider>,
+        ): Flow<String> {
+            lastUserInput = userInput
+            lastHistory = history
+            lastSystemInstruction = systemInstruction
+            return flowOf(response)
+        }
+    }
+
+    private object EmptyToolSet : ToolSet
 
     @Test
     fun `plain response emitted as tokens`() = runTest {
-        val llm = FakeLlmEngine("Hello how are you")
-        val engine = AgentEngine(llm)
-        val tokens = engine.run("hi").toList()
-        assertEquals(listOf("Hello", "how", "are", "you"), tokens)
+        val llm = CapturingLlm("hello world")
+        val tokens = AgentEngine(llm, EmptyToolSet).run("hi").toList()
+        assertEquals(listOf("hello world"), tokens)
+        assertEquals("hi", llm.lastUserInput)
     }
 
     @Test
-    fun `registered tool is invoked and result injected`() = runTest {
-        // First LLM call returns a tool call; second returns the final answer
-        val llm = FakeLlmEngine(
-            "<tool_call>{\"name\":\"echo\",\"arguments\":{\"msg\":\"ping\"}}</tool_call>",
-            "pong"
-        )
-        val engine = AgentEngine(llm)
-        engine.registerTool(Tool(
-            name = "echo",
-            description = "echoes msg",
-            parametersSchema = """{"msg":"string"}""",
-            handler = { args -> args["msg"]?.toString()?.trim('"') ?: "?" }
-        ))
-
-        val tokens = engine.run("test").toList()
-        assertTrue("expected 'pong' in output", tokens.contains("pong"))
+    fun `history is forwarded to LlmEngine`() = runTest {
+        val llm = CapturingLlm()
+        AgentEngine(llm, EmptyToolSet).run(
+            "third user",
+            history = listOf("first user" to "first model", "second user" to "second model"),
+        ).toList()
+        assertEquals(2, llm.lastHistory.size)
+        assertEquals("first user" to "first model", llm.lastHistory[0])
+        assertEquals("second user" to "second model", llm.lastHistory[1])
     }
 
     @Test
-    fun `unknown tool returns error gracefully`() = runTest {
-        val llm = FakeLlmEngine(
-            "<tool_call>{\"name\":\"no_such_tool\",\"arguments\":{}}</tool_call>",
-            "I could not do that"
-        )
-        val engine = AgentEngine(llm)
-        // No tools registered — should not throw
-        val tokens = engine.run("test").toList()
-        assertTrue(tokens.isNotEmpty())
-    }
-
-    @Test
-    fun `history is included in prompt`() = runTest {
-        var capturedPrompt = ""
-        val llm = object : LlmEngine(null) {
-            override fun generateStream(prompt: String) = flowOf("ok").also {
-                capturedPrompt = prompt
-            }
-        }
-        val engine = AgentEngine(llm)
-        engine.run("second turn", history = listOf("first" to "response")).toList()
-        assertTrue("prompt should contain prior user turn", capturedPrompt.contains("first"))
-        assertTrue("prompt should contain prior assistant turn", capturedPrompt.contains("response"))
+    fun `system instruction is supplied`() = runTest {
+        val llm = CapturingLlm()
+        AgentEngine(llm, EmptyToolSet).run("hi").toList()
+        assertNotNull(llm.lastSystemInstruction)
+        assertTrue(llm.lastSystemInstruction!!.contains("voice assistant"))
     }
 }

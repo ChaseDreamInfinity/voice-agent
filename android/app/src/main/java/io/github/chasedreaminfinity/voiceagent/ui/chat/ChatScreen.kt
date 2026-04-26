@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
@@ -183,8 +182,8 @@ private fun EmptyState(
         )
         val subtitle = when {
             error != null -> "Model load failed: $error"
-            !modelReady && isLoading -> "Loading Gemma 4 E2B — first launch may take 60–90 s"
-            else -> "Gemma 4 E2B · On-device"
+            !modelReady && isLoading -> "Loading ${Models.current.displayName}"
+            else -> "${Models.current.displayName} · On-device"
         }
         Text(
             subtitle,
@@ -352,108 +351,6 @@ private fun ThinkingDots() {
                     .alpha(alpha)
                     .background(MaterialTheme.colorScheme.outline, CircleShape),
             )
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Model load panel
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun ModelLoadPanel(state: ChatUiState, vm: ChatViewModel, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .background(
-                        MaterialTheme.colorScheme.primaryContainer,
-                        RoundedCornerShape(12.dp),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Outlined.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
-            }
-            Column {
-                Text(
-                    "Voice Agent",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "Powered by Gemma 4 E2B · On-device",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-            }
-        }
-
-        HorizontalDivider()
-
-        OutlinedTextField(
-            value = state.modelPath,
-            onValueChange = vm::updateModelPath,
-            label = { Text("Model path on device") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            enabled = !state.isLoading,
-        )
-
-        state.error?.let { err ->
-            Text(
-                err,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-
-        Button(
-            onClick = vm::loadModel,
-            enabled = !state.isLoading && state.modelPath.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            if (state.isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Loading model…")
-            } else {
-                Text("Load Model")
-            }
-        }
-
-        if (state.isLoading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(
-                "Initializing GPU kernels — first launch may take 60–90 s",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
-        } else {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Text(
-                    "adb push ${Models.current.fileName}\n" +
-                        "  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
         }
     }
 }

@@ -3,11 +3,14 @@ package io.github.chasedreaminfinity.voiceagent.engine
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ToolProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -38,28 +41,42 @@ open class LlmEngine(
     }
 
     /**
-     * Streams text tokens for [prompt]. The Flow completes when generation finishes.
-     * Each emission is the incremental text delta from the model.
+     * Streams text tokens for [userInput], with optional [history], optional
+     * [systemInstruction], and optional [tools].
      *
-     * Each call is independent: the underlying Conversation is reset before sending,
-     * so callers must include any chat history they want the model to see in [prompt]
-     * itself. (`AgentEngine` builds the full chat-template prompt via the active
-     * `ModelProfile.template` for every call.)
+     * Each call resets the underlying Conversation, then re-creates it with
+     * `automaticToolCalling = true` so the LiteRT-LM SDK invokes registered
+     * `@Tool` methods natively (no app-side scanning of `<tool_call>` text).
+     * History is fed as structured `initialMessages`, not concatenated into
+     * the prompt — the model's chat template (turn delimiters, tool-call
+     * wire format) lives inside the `.litertlm` weights and is applied by
+     * the SDK internally.
      */
-    open fun generateStream(prompt: String): Flow<String> {
+    open fun generateStream(
+        userInput: String,
+        history: List<Pair<String, String>> = emptyList(),
+        systemInstruction: String? = null,
+        tools: List<ToolProvider> = emptyList(),
+    ): Flow<String> {
         val eng = checkNotNull(engine) { "LlmEngine.initialize() must be called first" }
         conversation?.close()
         conversation = eng.createConversation(
             ConversationConfig(
+                systemInstruction = systemInstruction?.let { Contents.of(it) },
+                initialMessages = history.flatMap { (u, a) ->
+                    listOf(Message.user(u), Message.model(Contents.of(a)))
+                },
+                tools = tools,
+                automaticToolCalling = true,
                 samplerConfig = SamplerConfig(
                     topK = model.sampler.topK,
                     topP = model.sampler.topP,
                     temperature = model.sampler.temperature,
-                )
+                ),
             )
         )
-        return conversation!!.sendMessageAsync(prompt).map { message ->
-            message.contents.contents
+        return conversation!!.sendMessageAsync(userInput).map { msg ->
+            msg.contents.contents
                 .filterIsInstance<Content.Text>()
                 .joinToString("") { it.text }
         }

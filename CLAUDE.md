@@ -66,62 +66,47 @@ adb push gemma-4-E2B-it.litertlm /sdcard/Android/data/io.github.chasedreaminfini
 
 Target architecture (full Phase 2):
 ```
-Mic → VadProcessor (Silero) → SpeechEngine (Android SpeechRecognizer)
+Mic → VAD (Silero) → SpeechEngine (Android SpeechRecognizer)
     → AgentEngine (Gemma 4 E2B tool loop) → TtsEngine (Android TextToSpeech)
 ```
 
-**Currently wired** (in `ChatViewModel`): push-to-talk mic button → `SpeechEngine` → `AgentEngine` → text bubble. `VadProcessor`, `TtsEngine`, and `VoiceStateMachine` exist as files (with unit tests) but are NOT yet referenced by the ViewModel — they are scaffolding for Phase 2. There is no separate `VoiceViewModel` / `VoiceScreen`; chat and voice both live in the chat surface.
+**Currently wired** (in `ChatViewModel`): push-to-talk mic button → `SpeechEngine` → `AgentEngine` → text bubble. `TtsEngine` exists (with unit tests) but is NOT yet referenced by the ViewModel — it is scaffolding for Phase 2. The `android-vad` Silero dependency is on the classpath but no `VadProcessor.kt` wrapper has landed yet. There is no separate `VoiceViewModel` / `VoiceScreen`; chat and voice both live in the chat surface.
 
 ### Layer responsibilities
 
 **`engine/`** — LLM and agent logic; no Android UI dependencies
-- `ModelProfile` / `Models.current`: **single point of truth for everything model-specific** — file name, KV-cache budget, sampler defaults, chat template. Swap models by editing `Models.current` (see "Switching the underlying model" below).
-- `ChatTemplate`: interface for the model's prompt format. `GemmaChatTemplate` is the only impl today; add another (e.g. `Llama3ChatTemplate`, `ChatMlTemplate`) when targeting a non-Gemma model.
-- `LlmEngine`: thin wrapper around `com.google.ai.edge.litertlm`. Holds a single `Engine` and `Conversation`. Reads `maxNumTokens` and sampler config from the active `ModelProfile`. `initialize()` mmaps the model file (< 1 s); GPU shader compilation is deferred to the first `generateStream()` call (can take 30–90 s).
-- `AgentEngine`: Kotlin-native tool-calling loop. Streams tokens from `LlmEngine`, scans for `template.toolCallOpenTag` / `toolCallCloseTag`, executes the registered `Tool.handler` suspend function, calls `template.toolExchange(...)` to format the result, and resumes generation. Emits only visible (non-tool) tokens to callers.
-- `Tool`: data class — `name`, `description`, `parametersSchema` (JSON-Schema string), suspend `handler`.
+- `ModelProfile` / `Models.current`: **single point of truth for everything model-specific** — file name, KV-cache budget, sampler defaults. Swap models by editing `Models.current` (see "Switching the underlying model" below). The model's chat template (turn delimiters, tool-call wire format) lives inside the `.litertlm` weights and is applied internally by the SDK; no app-side template is needed.
+- `LlmEngine`: thin wrapper around `com.google.ai.edge.litertlm`. Holds a single `Engine` and `Conversation`. Reads `maxNumTokens` and sampler config from the active `ModelProfile`. `initialize()` mmaps the model file (< 1 s); GPU shader compilation is deferred to the first `generateStream()` call (can take 30–90 s). `generateStream(userInput, history, systemInstruction, tools)` resets the `Conversation` per call and creates a fresh one with `automaticToolCalling = true`, so the SDK invokes registered `@Tool` methods natively.
+- `AgentEngine`: thin orchestrator over `LlmEngine`. Owns the assistant's system instruction and the registered `ToolSet`; delegates streaming + tool dispatch to the SDK. Returns a `Flow<String>` of visible text tokens (tool calls fire silently inside the SDK).
 
 **`voice/`** — Audio pipeline; all Android APIs, no LLM dependency
-- `VadProcessor`: wraps android-vad (Silero DNN), captures 16 kHz audio on `Dispatchers.IO`, fires `onSpeechStart`/`onSpeechEnd` callbacks.
 - `SpeechEngine`: wraps Android `SpeechRecognizer` (must be created on main thread). Emits `SpeechEvent.Partial`, `SpeechEvent.Final`, `SpeechEvent.Error` via a `SharedFlow`.
 - `TtsEngine`: wraps Android `TextToSpeech`. `speak(chunk, isLast)` queues sentences; the `onDone` callback fires after the utterance marked `isLast`. Static `extractSentences(buffer)` splits a `StringBuilder` at `.`, `!`, `?` boundaries for low-latency streaming.
-- `VoiceStateMachine`: `StateFlow<VoiceState>` with states `IDLE → LISTENING → RECOGNIZING → PROCESSING → SPEAKING`.
 
 **`ui/`** — MVVM, Compose, no direct engine/voice dependency beyond ViewModels
 - `ChatViewModel` / `ChatScreen`: text chat + push-to-talk voice input. Auto-loads the model on init (no manual load panel). The chat surface is the only screen — there is no separate `VoiceViewModel` / `VoiceScreen` yet.
 
-**`tools/BuiltinTools`** — Registers `get_current_time` and `calculate` with `AgentEngine` at app startup.
+**`tools/BuiltinTools`** — Implements `com.google.ai.edge.litertlm.ToolSet`. Tool methods are declared as `@Tool`-annotated Kotlin methods (`getCurrentTime`, `calculate`, `navigateTo`) with `@ToolParam`-annotated parameters; the SDK auto-converts camelCase to snake_case and surfaces the descriptions to the model. Constructor takes a nullable `Context` — production passes the Application (needed by `navigateTo` to fire a Maps intent); JVM unit tests pass nothing and intent-firing tools no-op gracefully.
 
-**`VoiceAgentApp`** — Manual DI. Constructs `LlmEngine` and `AgentEngine`, registers builtin tools. ViewModels pull singletons via `app.llm` / `app.agent`.
+**`VoiceAgentApp`** — Manual DI. Constructs `LlmEngine`, `BuiltinTools(this)`, and `AgentEngine(llm, BuiltinTools(this))`. ViewModels pull singletons via `app.llm` / `app.agent`.
 
-### Prompt format (active template — Gemma 4)
+### Prompt format and tool calling
 
-The active `ChatTemplate` is `GemmaChatTemplate`. Structure:
+The model's chat template (turn delimiters, tool-call wire format) lives inside the `.litertlm` weights file and is applied by the LiteRT-LM SDK internally. The app never serializes `<start_of_turn>` / `<tool_call>` strings or any other model-specific markup — `LlmEngine` hands the SDK a `userInput`, structured `initialMessages` (history), an optional `systemInstruction`, and a list of `ToolProvider`s, and the SDK does the rest.
 
-```
-<bos><start_of_turn>user
-[SYSTEM]...[/SYSTEM]
-
-{user message}<end_of_turn>
-<start_of_turn>model
-```
-
-Tool call format: `<tool_call>{"name": "...", "arguments": {...}}</tool_call>`
-Tool result injection: `<tool_result>...</tool_result>`
-
-Different models will use different formats — see `engine/ModelProfile.kt`.
+Tool calls are dispatched by the SDK via `automaticToolCalling = true` in `ConversationConfig`. The SDK detects a tool call in the model's output, reflects on the `@Tool`-annotated method matching the call's name, invokes it with the parsed arguments, and feeds the return value back as a `Content.ToolResponse` for continuation — no app-side text scanning. Tool definitions are typed Kotlin methods on a `ToolSet` (see `tools/BuiltinTools.kt`).
 
 ### Switching the underlying model
 
-Gemma 4 E2B is the v1 model, but the runtime is model-agnostic. To swap in a different model:
+Gemma 4 E2B is the v1 model, but the runtime is model-agnostic. To swap:
 
-1. **If the new model uses the same chat template (e.g. another Gemma variant):** add a new `ModelProfile` constant in `engine/ModelProfile.kt` (`Models.GEMMA_4_1B = ModelProfile(displayName = "...", fileName = "...", maxTokens = ..., template = GemmaChatTemplate())`), then change `Models.current = GEMMA_4_1B`. That's the entire change.
+1. Add a new `ModelProfile` constant in `engine/ModelProfile.kt` (e.g. `Models.GEMMA_4_1B = ModelProfile(displayName = "...", fileName = "...", maxTokens = ...)`) and change `Models.current` to point at it. The chat template is already encoded in the `.litertlm` weights — no app-side template change needed.
 
-2. **If the new model uses a different chat template (Llama 3, Phi-3, ChatML, etc.):** also implement a new `ChatTemplate` (`render()`, `toolExchange()`, `toolCallOpenTag`, `toolCallCloseTag`, `toolCallInstructions`), then reference it in the new `ModelProfile`.
+2. Push the new model file to the device sandbox: `adb push <new-file>.litertlm /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/`.
 
-3. Push the new model file to the device sandbox: `adb push <new-file>.litertlm /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/`.
+3. Test on a Snapdragon device — Gemma's `per_layer_embedder` arch only worked with `Backend.GPU()` (OpenCL). A different model architecture may unlock `Backend.GpuArtisan` (Vulkan), which would broaden device support.
 
-4. Test on a Snapdragon device — Gemma's `per_layer_embedder` arch only worked with `Backend.GPU()` (OpenCL). A different model architecture may unlock `Backend.GpuArtisan` (Vulkan), which would broaden device support.
+4. If tool calling stops working after a swap, the new model may not be function-call-trained (e.g. generic instruction-tuned vs. a function-tuned variant like FunctionGemma). Verify with the device smoke tests; consider a function-tuned variant.
 
 The model swap is **not user-facing** — there's no in-app picker. End users get whichever model the build was assembled with.
 
@@ -133,7 +118,7 @@ The model swap is **not user-facing** — there's no in-app picker. End users ge
 
 **Backend selection for Snapdragon** — Use `Backend.GPU()` (OpenCL path), which works on Snapdragon 8 Elite (S26+) **provided** the manifest declares `<uses-native-library android:name="libOpenCL.so" android:required="false"/>` inside `<application>` — this grants the app access to `/vendor/lib64/libOpenCL.so` via the nativeloader namespace. Without this declaration, `Backend.GPU()` fails with "Can not find OpenCL library on this device". `Backend.GpuArtisan()` (Vulkan/WebGPU) is rejected immediately for the `per_layer_embedder` architecture used by `gemma-4-E2B-it.litertlm`. `Backend.NPU()` requires `libLiteRtRuntimeDispatch_QnnHtp.so` not shipped in the AAR — causes a ~6 s startup timeout. Use `maxNumTokens=4000` (model's KV budget; 1024 is too small and causes tensor allocation failures on prefill).
 
-**16 KB page-size alignment** — Android 16 enforces 16 KB page alignment for native libs. `jniLibs { useLegacyPackaging = true }` in `android/app/build.gradle.kts` extracts `.so` files to disk at install time so the runtime loader can map them — that's why the app installs and runs on the S26+ today. **But `adb install` still warns**, and Google Play upload (Nov 2025+ for Android 15+ targets) hard-rejects APKs whose `.so` files weren't *linked* with `-Wl,-z,max-page-size=16384`. Today we ship `android-vad 2.0.1`, which bundles unaligned `libonnxruntime.so`, `libonnxruntime4j_jni.so`, `libvad_jni.so`. **Fix at Phase D:** bump to `android-vad ≥ 2.0.10` (July 2025 release explicitly added 16 KB alignment for both Silero and WebRTC models). The bump also requires rewriting `voice/VadProcessor.kt` against the new builder API (2.0.7 removed `setContinuousSpeechListener`, moved `Model` / `SampleRate` / `Mode` packages, deleted `VadListener`).
+**16 KB page-size alignment** — Android 16 enforces 16 KB page alignment for native libs. `jniLibs { useLegacyPackaging = true }` in `android/app/build.gradle.kts` extracts `.so` files to disk at install time so the runtime loader can map them — that's why the app installs and runs on the S26+ today. **But `adb install` still warns**, and Google Play upload (Nov 2025+ for Android 15+ targets) hard-rejects APKs whose `.so` files weren't *linked* with `-Wl,-z,max-page-size=16384`. Today we ship `android-vad 2.0.1`, which bundles unaligned `libonnxruntime.so`, `libonnxruntime4j_jni.so`, `libvad_jni.so`. **Fix at Phase D:** bump to `android-vad ≥ 2.0.10` (July 2025 release explicitly added 16 KB alignment for both Silero and WebRTC models). The bump also requires writing the `voice/VadProcessor.kt` wrapper against the new builder API (2.0.7 removed `setContinuousSpeechListener`, moved `Model` / `SampleRate` / `Mode` packages, deleted `VadListener`).
 
 **`SpeechEngine` must be constructed on the main thread** — call `createOnMainThread()` inside `withContext(Dispatchers.Main)`.
 
@@ -146,7 +131,6 @@ The model swap is **not user-facing** — there's no in-app picker. End users ge
 ## Testing
 
 JVM unit tests, no emulator required:
-- `AgentEngineTest`: scripts model responses via a private test-only `FakeLlmEngine` subclass; covers plain response, tool invocation, unknown-tool error, history inclusion.
-- `AgentEnginePromptTest`: pins the Gemma chat-template structure (single SYSTEM block in first user turn; no duplicated turn opens across multi-turn history).
+- `AgentEngineTest`: covers AgentEngine ↔ LlmEngine wiring (plain response, history forwarded, system instruction supplied) via a `CapturingLlm` subclass. Tool dispatch itself is owned by the SDK now and is exercised on-device, not in JVM tests.
 - `TtsEngineTest`: covers `TtsEngine.extractSentences()` sentence-splitting edge cases.
-- `BuiltinToolsTest`: covers the recursive-descent calculator (precedence, associativity, parens, unary minus, error paths).
+- `ArithmeticParserTest` + `BuiltinToolsTest` (in `tools/`): the parser tests cover precedence, associativity, parens, unary minus, error paths; the tool tests invoke `BuiltinTools().getCurrentTime()` / `calculate(...)` directly and assert the returned `Map<String, *>` shape.

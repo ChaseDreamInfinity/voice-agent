@@ -15,6 +15,6 @@ class VoiceAgentApp : Application() {
     override fun onCreate() {
         super.onCreate()
         llm = LlmEngine(this)
-        agent = AgentEngine(llm).also { BuiltinTools(it).register() }
+        agent = AgentEngine(llm, BuiltinTools(this))
     }
 }

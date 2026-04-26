@@ -47,3 +47,28 @@ class ArithmeticParserTest {
         assertEquals("-7", BuiltinTools.formatNumber(-7.0))
     }
 }
+
+class BuiltinToolsTest {
+
+    private val tools = BuiltinTools()
+
+    @Test
+    fun `getCurrentTime returns a non-empty time string`() {
+        val result = tools.getCurrentTime()
+        val time = result["time"]
+        assertNotNull(time)
+        assertTrue("expected formatted time, got '$time'", time!!.length > 5)
+    }
+
+    @Test
+    fun `calculate returns the arithmetic result`() {
+        assertEquals(mapOf("result" to "96"), tools.calculate("12 * (3 + 5)"))
+        assertEquals(mapOf("result" to "7"), tools.calculate("1 + 2*3"))
+    }
+
+    @Test
+    fun `calculate returns an error map for invalid input`() {
+        val result = tools.calculate("2 + abc")
+        assertTrue("expected error key, got $result", result.containsKey("error"))
+    }
+}

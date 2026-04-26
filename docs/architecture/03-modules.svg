@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 940" preserveAspectRatio="xMidYMid meet">
+  <!-- Voice Agent — layered module dependencies.
+       Top depends on bottom. UI layer has zero direct engine/voice imports
+       (only model.Message + the ViewModels). Engine has zero Android UI deps. -->
+
+  <defs>
+    <marker id="arrow-down" viewBox="0 0 12 12" refX="6" refY="11" markerWidth="9" markerHeight="9" orient="auto">
+      <path d="M1 1 L11 1 L6 11 Z" fill="#9A9285"/>
+    </marker>
+  </defs>
+
+  <!-- background -->
+  <rect width="1400" height="940" fill="#FAF7F2"/>
+
+  <!-- chapter mark -->
+  <text x="70" y="56" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="500"
+        letter-spacing="2" fill="#B07A65">03 · MODULES</text>
+  <line x1="70" y1="68" x2="170" y2="68" stroke="#B07A65" stroke-width="1.5"/>
+
+  <!-- title -->
+  <text x="70" y="118" font-family="Fraunces, Georgia, serif" font-size="38" font-weight="600"
+        letter-spacing="-0.4" fill="#1F1D1A">How the layers depend on each other</text>
+  <text x="70" y="148" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="400"
+        fill="#6E6A62">Top depends on bottom; nothing leaks the other way. The seam between domain and platform is what keeps the engine layer unit-testable.</text>
+
+  <!-- ── right-margin "depends on" rail ───────────────────────── -->
+  <g transform="translate(1340, 200)">
+    <text x="0" y="0" font-family="Inter, system-ui, sans-serif" font-size="10" font-weight="600"
+          letter-spacing="1.5" fill="#9A9285" text-anchor="middle">DEPENDS</text>
+    <text x="0" y="14" font-family="Inter, system-ui, sans-serif" font-size="10" font-weight="600"
+          letter-spacing="1.5" fill="#9A9285" text-anchor="middle">ON</text>
+    <line x1="0" y1="32" x2="0" y2="640" stroke="#9A9285" stroke-width="1.2" marker-end="url(#arrow-down)"/>
+  </g>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <!-- LAYER 1 — UI · Compose                                      -->
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <g transform="translate(0, 200)">
+    <text x="70" y="14" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="600"
+          letter-spacing="1.5" fill="#B07A65">01 / UI · COMPOSE SURFACE</text>
+    <text x="70" y="34" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="400"
+          fill="#6E6A62">Stateless screens; depend only on ViewModels and `model.Message`.</text>
+
+    <!-- chips at y=54 -->
+    <g transform="translate(70, 54)" font-family="Inter, system-ui, sans-serif">
+      <g>
+        <rect x="0" y="0" width="220" height="60" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="60" rx="2" fill="#B07A65"/>
+        <text x="16" y="26" font-size="14.5" font-weight="600" fill="#1F1D1A">ChatScreen</text>
+        <text x="16" y="46" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">ui/chat/ChatScreen.kt</text>
+      </g>
+      <g transform="translate(240, 0)">
+        <rect x="0" y="0" width="220" height="60" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="60" rx="2" fill="#B07A65"/>
+        <text x="16" y="26" font-size="14.5" font-weight="600" fill="#1F1D1A">theme/*</text>
+        <text x="16" y="46" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">Color · Theme · Type</text>
+      </g>
+      <g transform="translate(480, 0)">
+        <rect x="0" y="0" width="220" height="60" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="60" rx="2" fill="#B07A65"/>
+        <text x="16" y="26" font-size="14.5" font-weight="600" fill="#1F1D1A">MainActivity</text>
+        <text x="16" y="46" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">edge-to-edge · single screen</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- divider -->
+  <line x1="70" y1="350" x2="1300" y2="350" stroke="#E2DDD2" stroke-width="1"/>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <!-- LAYER 2 — ViewModels                                        -->
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <g transform="translate(0, 370)">
+    <text x="70" y="14" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="600"
+          letter-spacing="1.5" fill="#B07A65">02 / VIEWMODELS · MVVM STATE</text>
+    <text x="70" y="34" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="400"
+          fill="#6E6A62">Bridge UI to engine + voice. Hold ChatUiState; orchestrate AgentEngine + SpeechEngine.</text>
+
+    <g transform="translate(70, 54)" font-family="Inter, system-ui, sans-serif">
+      <g>
+        <rect x="0" y="0" width="320" height="60" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="60" rx="2" fill="#B07A65"/>
+        <text x="16" y="26" font-size="14.5" font-weight="600" fill="#1F1D1A">ChatViewModel · ChatUiState</text>
+        <text x="16" y="46" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">ui/chat/ChatViewModel.kt — auto-loads model on init</text>
+      </g>
+    </g>
+  </g>
+
+  <line x1="70" y1="490" x2="1300" y2="490" stroke="#E2DDD2" stroke-width="1"/>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <!-- LAYER 3 — Domain                                            -->
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <g transform="translate(0, 510)">
+    <text x="70" y="14" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="600"
+          letter-spacing="1.5" fill="#B07A65">03 / DOMAIN · ENGINE · VOICE · TOOLS · MODEL</text>
+    <text x="70" y="34" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="400"
+          fill="#6E6A62">Pure Kotlin (no Compose). Engine layer has zero Android UI deps and is unit-testable on the JVM.</text>
+
+    <!-- engine row -->
+    <g transform="translate(70, 54)" font-family="Inter, system-ui, sans-serif">
+      <text x="0" y="14" font-size="10" font-weight="600" letter-spacing="1.2" fill="#9A9285">engine/</text>
+      <g transform="translate(0, 22)">
+        <g>
+          <rect x="0" y="0" width="180" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#3F5043"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">AgentEngine</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">SDK-native tool loop</text>
+        </g>
+        <g transform="translate(200, 0)">
+          <rect x="0" y="0" width="180" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#3F5043"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">LlmEngine</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">LiteRT-LM wrapper</text>
+        </g>
+        <g transform="translate(400, 0)">
+          <rect x="0" y="0" width="200" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#3F5043"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">ModelProfile</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">Models.current — swap point</text>
+        </g>
+        <g transform="translate(620, 0)">
+          <rect x="0" y="0" width="220" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#3F5043"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">SamplerProfile</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">topK · topP · temperature</text>
+        </g>
+      </g>
+    </g>
+
+    <!-- voice + tools + model row -->
+    <g transform="translate(70, 156)" font-family="Inter, system-ui, sans-serif">
+      <text x="0" y="14" font-size="10" font-weight="600" letter-spacing="1.2" fill="#9A9285">voice/  ·  tools/  ·  model/</text>
+      <g transform="translate(0, 22)">
+        <g>
+          <rect x="0" y="0" width="180" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#6E6A62"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">SpeechEngine</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">SpeechRecognizer wrap</text>
+        </g>
+        <g transform="translate(200, 0)">
+          <rect x="0" y="0" width="180" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#6E6A62"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">TtsEngine</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">TextToSpeech wrap</text>
+        </g>
+        <g transform="translate(400, 0)">
+          <rect x="0" y="0" width="200" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#E5C8A8"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">BuiltinTools : ToolSet</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">@Tool methods · time · calc · navigate</text>
+        </g>
+        <g transform="translate(620, 0)">
+          <rect x="0" y="0" width="160" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+          <rect x="0" y="0" width="4" height="56" rx="2" fill="#E5C8A8"/>
+          <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">Message</text>
+          <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">USER · ASSISTANT</text>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <line x1="70" y1="780" x2="1300" y2="780" stroke="#E2DDD2" stroke-width="1"/>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <!-- LAYER 4 — Platform / external                               -->
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <g transform="translate(0, 800)">
+    <text x="70" y="14" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="600"
+          letter-spacing="1.5" fill="#B07A65">04 / PLATFORM &amp; EXTERNAL</text>
+    <text x="70" y="34" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="400"
+          fill="#6E6A62">Android SDK, on-device inference runtime, third-party libraries.</text>
+
+    <g transform="translate(70, 54)" font-family="Inter, system-ui, sans-serif">
+      <g>
+        <rect x="0" y="0" width="220" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="56" rx="2" fill="#6E6A62"/>
+        <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">Android SDK</text>
+        <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">SpeechRecognizer · TextToSpeech</text>
+      </g>
+      <g transform="translate(240, 0)">
+        <rect x="0" y="0" width="240" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="56" rx="2" fill="#3F5043"/>
+        <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">LiteRT-LM</text>
+        <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">Engine · Backend.GPU (OpenCL)</text>
+      </g>
+      <g transform="translate(500, 0)">
+        <rect x="0" y="0" width="200" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="56" rx="2" fill="#E5C8A8"/>
+        <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">android-vad</text>
+        <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">silero (scaffold)</text>
+      </g>
+      <g transform="translate(720, 0)">
+        <rect x="0" y="0" width="200" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="56" rx="2" fill="#B07A65"/>
+        <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">Compose Material 3</text>
+        <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">Inter · Fraunces</text>
+      </g>
+      <g transform="translate(940, 0)">
+        <rect x="0" y="0" width="240" height="56" rx="12" fill="#F2EDE3" stroke="#E2DDD2" stroke-width="1.5"/>
+        <rect x="0" y="0" width="4" height="56" rx="2" fill="#9A9285"/>
+        <text x="16" y="24" font-size="13.5" font-weight="600" fill="#1F1D1A">kotlinx · coroutines · serialization</text>
+        <text x="16" y="42" font-size="11" font-weight="400" font-style="italic" fill="#6E6A62">Flow · suspend · JSON</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- footer -->
+  <line x1="70" y1="892" x2="1330" y2="892" stroke="#E2DDD2" stroke-width="1"/>
+  <text x="70" y="916" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="500"
+        fill="#6E6A62">Manual DI via <tspan font-family="ui-monospace, monospace" fill="#3F5043">VoiceAgentApp</tspan>: constructs LlmEngine and AgentEngine(llm, BuiltinTools(this)) at app start.</text>
+  <text x="70" y="934" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="400"
+        fill="#9A9285">Hilt is incompatible with Kotlin 2.3 (required by litertlm 0.10.2), so DI is hand-wired.</text>
+  <text x="1330" y="916" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="500"
+        letter-spacing="1.5" fill="#B07A65" text-anchor="end">VOICE AGENT</text>
+</svg>

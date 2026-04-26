@@ -4,6 +4,20 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Package visibility (Android 11+): allow startActivity for navigation/maps URIs.
+         Without these, navigateTo's Intent.ACTION_VIEW on geo:/google.navigation: schemes
+         throws ActivityNotFoundException on devices without GMS-provided implicit visibility. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="google.navigation" />
+        </intent>
+    </queries>
+
     <!-- TODO: when persistent conversation history is added, set
          android:allowBackup="false" so chat content isn't auto-uploaded to
          Google Drive via Android Auto Backup. Today there's nothing to back up. -->

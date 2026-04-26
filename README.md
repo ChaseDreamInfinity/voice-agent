@@ -51,7 +51,7 @@ cd android
 ~/.gradle/wrapper/dists/gradle-8.13-bin/*/gradle-8.13/bin/gradle testDebugUnitTest
 ```
 
-30 JVM unit tests, no emulator or device required. Coverage areas: agent tool-calling loop, Gemma chat-template prompt construction, TTS sentence-splitting, arithmetic-tool parser.
+29 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring, TTS sentence-splitting, arithmetic-tool parser, BuiltinTools shape. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
 
 ## Architecture
 

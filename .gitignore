@@ -3,8 +3,10 @@
 *.swp
 *~
 
-# Claude / agent local state
-.claude/
+# Claude Code local state — exclude per-machine settings; KEEP project subagents.
+.claude/*
+!.claude/agents/
+!.claude/agents/**
 
 # IDE
 .idea/

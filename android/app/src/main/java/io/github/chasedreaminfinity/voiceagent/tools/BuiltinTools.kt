@@ -1,41 +1,72 @@
 package io.github.chasedreaminfinity.voiceagent.tools
 
-import io.github.chasedreaminfinity.voiceagent.engine.AgentEngine
-import io.github.chasedreaminfinity.voiceagent.engine.Tool
-import kotlinx.serialization.json.jsonPrimitive
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import com.google.ai.edge.litertlm.Tool
+import com.google.ai.edge.litertlm.ToolParam
+import com.google.ai.edge.litertlm.ToolSet
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-class BuiltinTools(private val agent: AgentEngine) {
+/**
+ * Built-in tool catalog. Each `@Tool` method becomes callable by the LLM via
+ * LiteRT-LM's native function-calling pipeline (registered through
+ * `tool(BuiltinTools(...))` in `AgentEngine`). Method names are auto-converted
+ * to snake_case by the SDK; parameter descriptions are surfaced to the model.
+ *
+ * Tool methods return `Map<String, *>` per the gallery convention — the SDK
+ * serializes the map as a `Content.ToolResponse` and feeds it back into the
+ * conversation for continuation.
+ *
+ * [context] is required for tools that fire Android intents (e.g. opening
+ * Google Maps). It is nullable so unit tests can construct a `BuiltinTools()`
+ * without an Android runtime; intent-firing tools no-op gracefully when null.
+ */
+class BuiltinTools(private val context: Context? = null) : ToolSet {
 
-    fun register() {
-        agent.registerTool(clockTool)
-        agent.registerTool(calculatorTool)
+    @Tool(description = "Returns the current date and time.")
+    fun getCurrentTime(): Map<String, String> = mapOf(
+        "time" to LocalDateTime.now()
+            .format(DateTimeFormatter.ofPattern("EEEE, MMMM d yyyy, h:mm a"))
+    )
+
+    @Tool(description = "Evaluates an arithmetic expression. Supports + - * / and parentheses on real numbers.")
+    fun calculate(
+        @ToolParam(description = "The arithmetic expression, e.g. '2 + 2 * (3 - 1)'")
+        expression: String,
+    ): Map<String, String> = try {
+        mapOf("result" to formatNumber(ArithmeticParser(expression).parse()))
+    } catch (e: Exception) {
+        mapOf("error" to (e.message ?: "evaluation failed"))
     }
 
-    private val clockTool = Tool(
-        name = "get_current_time",
-        description = "Returns the current date and time.",
-        parametersSchema = "{}",
-        handler = { _ ->
-            val now = LocalDateTime.now()
-            now.format(DateTimeFormatter.ofPattern("EEEE, MMMM d yyyy, h:mm a"))
-        },
-    )
-
-    private val calculatorTool = Tool(
-        name = "calculate",
-        description = "Evaluates an arithmetic expression. Supports + - * / and parentheses on real numbers.",
-        parametersSchema = """{"expression": {"type": "string", "description": "e.g. '2 + 2 * (3 - 1)'"}}""",
-        handler = { args ->
-            val expr = args["expression"]?.jsonPrimitive?.content ?: return@Tool "error: missing expression"
+    @Tool(description = "Opens turn-by-turn navigation in the device's maps app to the given destination. Use for any request to navigate, get directions, drive somewhere, or 'take me to' a place. The destination can be an address, a place name, or a category like 'nearest gas station'.")
+    fun navigateTo(
+        @ToolParam(description = "The destination — an address, place name, or search query like 'Times Square', '1600 Amphitheatre Parkway', or 'nearest coffee shop'.")
+        destination: String,
+    ): Map<String, String> {
+        val ctx = context ?: return mapOf("error" to "device context unavailable")
+        if (destination.isBlank()) return mapOf("error" to "destination is empty")
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(destination))).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        return try {
+            ctx.startActivity(intent)
+            mapOf("status" to "opened navigation to $destination")
+        } catch (e: Exception) {
+            // Fallback: search-on-map URI handled by any maps app, no nav mode.
             try {
-                formatNumber(ArithmeticParser(expr).parse())
-            } catch (e: Exception) {
-                "error: ${e.message}"
+                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(destination))).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                ctx.startActivity(fallback)
+                mapOf("status" to "showing $destination on map")
+            } catch (e2: Exception) {
+                mapOf("error" to (e2.message ?: "no maps app available"))
             }
-        },
-    )
+        }
+    }
 
     companion object {
         internal fun formatNumber(d: Double): String = when {
