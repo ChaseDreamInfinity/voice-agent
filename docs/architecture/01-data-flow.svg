@@ -165,7 +165,7 @@
   <text x="70" y="578" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="500"
         fill="#6E6A62">Happy path only.</text>
   <text x="70" y="596" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="400"
-        fill="#9A9285">Tool-call detour → see 02-tool-call-loop.svg · ChatViewModel mediates between SpeechEngine and AgentEngine and isn't shown as its own card.</text>
+        fill="#9A9285">Push-to-talk shape · voice-conversation mode adds a TtsEngine fan-out + onDone re-arm of SpeechEngine, not depicted · tool-call detour → see 02-tool-call-loop.svg</text>
   <text x="1330" y="578" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="500"
         letter-spacing="1.5" fill="#B07A65" text-anchor="end">VOICE AGENT</text>
 </svg>

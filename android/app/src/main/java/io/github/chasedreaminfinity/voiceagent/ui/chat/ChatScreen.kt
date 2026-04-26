@@ -17,7 +17,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -377,9 +379,14 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
         label = "pulse",
     )
 
+    val voiceMode = state.voiceModeActive
     val displayText = if (state.isRecording) state.partialTranscript else text
-    val placeholder = if (state.isRecording) "Listening…" else "Message…"
-    val inputEnabled = modelActive && !state.isRecording
+    val placeholder = when {
+        voiceMode -> "Voice mode active"
+        state.isRecording -> "Listening…"
+        else -> "Message…"
+    }
+    val inputEnabled = modelActive && !state.isRecording && !voiceMode
 
     // Flat surface with a single hairline along the top — no shadow / no elevation.
     Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
@@ -395,6 +402,9 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
             )
+        }
+        if (voiceMode) {
+            VoicePhasePill(state.voicePhase)
         }
             Row(
                 modifier = Modifier
@@ -426,9 +436,9 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                     }
                     BasicTextField(
                         value = displayText,
-                        onValueChange = { if (!state.isRecording) text = it },
+                        onValueChange = { if (!state.isRecording && !voiceMode) text = it },
                         enabled = inputEnabled,
-                        readOnly = state.isRecording,
+                        readOnly = state.isRecording || voiceMode,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         ),
@@ -441,7 +451,7 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                 }
                 Spacer(Modifier.width(8.dp))
                 when {
-                    state.isRecording -> FilledIconButton(
+                    state.isRecording && !voiceMode -> FilledIconButton(
                         onClick = vm::stopRecording,
                         modifier = Modifier.size(40.dp),
                         colors = IconButtonDefaults.filledIconButtonColors(
@@ -451,14 +461,14 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                     ) {
                         Icon(Icons.Outlined.Stop, contentDescription = "Stop recording")
                     }
-                    text.isNotBlank() -> FilledIconButton(
+                    text.isNotBlank() && !voiceMode -> FilledIconButton(
                         onClick = ::send,
                         enabled = modelActive,
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Send")
                     }
-                    else -> FilledIconButton(
+                    !voiceMode -> FilledIconButton(
                         onClick = vm::startRecording,
                         enabled = modelActive,
                         modifier = Modifier.size(40.dp),
@@ -470,6 +480,70 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                         Icon(Icons.Outlined.Mic, contentDescription = "Voice input")
                     }
                 }
+                Spacer(Modifier.width(8.dp))
+                if (voiceMode) {
+                    FilledIconButton(
+                        onClick = vm::exitVoiceMode,
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Exit voice mode")
+                    }
+                } else {
+                    FilledIconButton(
+                        onClick = vm::enterVoiceMode,
+                        enabled = modelActive,
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            Icons.Outlined.RecordVoiceOver,
+                            contentDescription = "Start voice conversation",
+                        )
+                    }
+                }
             }
+    }
+}
+
+@Composable
+private fun VoicePhasePill(phase: VoicePhase) {
+    val (label, color) = when (phase) {
+        VoicePhase.LISTENING -> "Listening…" to MaterialTheme.colorScheme.primary
+        VoicePhase.THINKING -> "Thinking…" to MaterialTheme.colorScheme.outline
+        VoicePhase.SPEAKING -> "Speaking…" to MaterialTheme.colorScheme.tertiary
+        VoicePhase.IDLE -> return
+    }
+    val pulse by rememberInfiniteTransition(label = "phasePulse").animateFloat(
+        initialValue = 0.4f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse,
+        ),
+        label = "alpha",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .alpha(pulse)
+                .background(color, CircleShape),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            color = color,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }

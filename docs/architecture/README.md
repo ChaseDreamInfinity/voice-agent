@@ -6,7 +6,7 @@ Hand-crafted SVGs in the app's Nordic palette. Open in any browser, in VS Code's
 
 [`01-data-flow.svg`](01-data-flow.svg)
 
-A single voice turn from mic press to streaming response in the UI bubble. Five stages: User → SpeechEngine → AgentEngine → LlmEngine → ChatScreen. Happy path only — no tool calls.
+A single voice turn from mic press to streaming response in the UI bubble. Five stages: User → SpeechEngine → AgentEngine → LlmEngine → ChatScreen. Happy path only — no tool calls. (Push-to-talk shape; voice-conversation mode adds a `TtsEngine` fan-out off the streamed tokens and an `onDone` re-arm of `SpeechEngine` that this diagram doesn't depict.)
 
 ![data flow](01-data-flow.svg)
 

@@ -70,7 +70,9 @@ Mic → VAD (Silero) → SpeechEngine (Android SpeechRecognizer)
     → AgentEngine (Gemma 4 E2B tool loop) → TtsEngine (Android TextToSpeech)
 ```
 
-**Currently wired** (in `ChatViewModel`): push-to-talk mic button → `SpeechEngine` → `AgentEngine` → text bubble. `TtsEngine` exists (with unit tests) but is NOT yet referenced by the ViewModel — it is scaffolding for Phase 2. The `android-vad` Silero dependency is on the classpath but no `VadProcessor.kt` wrapper has landed yet. There is no separate `VoiceViewModel` / `VoiceScreen`; chat and voice both live in the chat surface.
+**Currently wired** (in `ChatViewModel`):
+- **Push-to-talk** (default): mic button → `SpeechEngine` → `AgentEngine` → text bubble (silent reply).
+- **Voice-conversation mode** (toggle via the voice-conversation button next to the mic): same capture path, but the streamed reply is fed sentence-by-sentence into `TtsEngine.speak(...)`, and `UtteranceProgressListener.onDone` re-arms `SpeechEngine.startListening()` automatically. The mic stays paused while TTS is playing — half-duplex gating prevents the speaker→mic feedback loop. No barge-in (interruption requires Phase-D AEC work, see "Out of scope" below). UI shows a pill above the input row with the current phase: Listening / Thinking / Speaking. The `android-vad` Silero dependency is on the classpath but no `VadProcessor.kt` wrapper has landed yet. There is no separate `VoiceViewModel` / `VoiceScreen`; both modes live in the chat surface.
 
 ### Layer responsibilities
 
@@ -84,7 +86,7 @@ Mic → VAD (Silero) → SpeechEngine (Android SpeechRecognizer)
 - `TtsEngine`: wraps Android `TextToSpeech`. `speak(chunk, isLast)` queues sentences; the `onDone` callback fires after the utterance marked `isLast`. Static `extractSentences(buffer)` splits a `StringBuilder` at `.`, `!`, `?` boundaries for low-latency streaming.
 
 **`ui/`** — MVVM, Compose, no direct engine/voice dependency beyond ViewModels
-- `ChatViewModel` / `ChatScreen`: text chat + push-to-talk voice input. Auto-loads the model on init (no manual load panel). The chat surface is the only screen — there is no separate `VoiceViewModel` / `VoiceScreen` yet.
+- `ChatViewModel` / `ChatScreen`: text chat + push-to-talk voice input + voice-conversation mode (toggle-driven, hands-free; assistant speaks via `TtsEngine` and the mic auto-re-arms after `onDone`). Auto-loads the model on init (no manual load panel). The chat surface is the only screen — there is no separate `VoiceViewModel` / `VoiceScreen`. Voice-mode state is tracked by `voiceModeActive: Boolean` and `voicePhase: VoicePhase {IDLE, LISTENING, THINKING, SPEAKING}` on `ChatUiState`. Half-duplex gating prevents speaker→mic feedback: while `voicePhase != LISTENING`, `SpeechEngine.startListening()` is never called.
 
 **`tools/BuiltinTools`** — Implements `com.google.ai.edge.litertlm.ToolSet`. Tool methods are declared as `@Tool`-annotated Kotlin methods (`getCurrentTime`, `calculate`, `navigateTo`) with `@ToolParam`-annotated parameters; the SDK auto-converts camelCase to snake_case and surfaces the descriptions to the model. Constructor takes a nullable `Context` — production passes the Application (needed by `navigateTo` to fire a Maps intent); JVM unit tests pass nothing and intent-firing tools no-op gracefully.
 
@@ -124,7 +126,9 @@ The model swap is **not user-facing** — there's no in-app picker. End users ge
 
 **`TtsEngine.onDone` runs on the TTS internal thread, not Main** — `UtteranceProgressListener.onDone()` is invoked on an internal TTS thread. Any call to `SpeechRecognizer` (which requires the main thread) from inside `onDone` must be dispatched: `viewModelScope.launch(Dispatchers.Main) { speech.startListening() }`. Calling `startListening()` directly from `onDone` crashes with "SpeechRecognizer called from non-main thread".
 
-**`TextToSpeech.speak("")` fires `onError`, not `onDone`** — passing an empty string to `tts.speak()` with `isLast=true` causes the utterance progress listener to call `onError` instead of `onDone`, leaving the voice state machine stuck in `SPEAKING`. When the response buffer is fully drained by sentence extraction, use `" "` (single space) as the final chunk so TTS completes normally.
+**`TextToSpeech.speak("")` fires `onError`, not `onDone`** — passing an empty string to `tts.speak()` with `isLast=true` causes the utterance progress listener to call `onError` instead of `onDone`. `TtsEngine` routes both `onDone` and `onError` to the same `completeIfLast` path as belt-and-braces (so the state machine no longer hangs), but `tts.speak("")` is still treated as an empty-tail anti-pattern in `ChatViewModel.sendMessage` — pass `" "` (single space) instead when the buffer is drained.
+
+**Voice-conversation mode is half-duplex (no barge-in)** — the user cannot interrupt TTS by speaking. `SpeechRecognizer` is paused while TTS plays and only re-armed via the `onDone` callback. True duplex would require owning a custom `AudioRecord(VOICE_COMMUNICATION)` capture path with `AcousticEchoCanceler`, which is Phase D work (tracked alongside the `android-vad 2.0.10` bump and `VadProcessor.kt`). Until then: keep responses concise (already encoded in the system instruction).
 
 **Chat input must lift with IME without resizing the conversation pane** — Samsung One UI's IME animation on S26+ causes a visible "jump up then down" of the conversation when the parent `Column` uses `imePadding()`. The validated layout in `ChatScreen` is: `Box(fillMaxSize)` stacking the message list and the input, with the input as a `Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))` overlay and the `LazyColumn` carrying ~88.dp bottom contentPadding so the latest message clears the floating input. Manifest stays on `windowSoftInputMode="adjustNothing"`. Do NOT apply `imePadding()` to the parent column.
 

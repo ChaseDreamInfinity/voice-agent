@@ -2,7 +2,7 @@
 
 On-device voice assistant for Android. Speech-to-text via Android `SpeechRecognizer`, on-device LLM (Gemma 4 E2B by default, via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)) running on the device's GPU, agentic tool-calling loop, and a Compose chat UI. The underlying model is swappable at build time via `engine/ModelProfile.kt` — Gemma 4 is the default but the runtime isn't tied to it.
 
-> **Status:** early. Push-to-talk + text chat work end-to-end on a Snapdragon 8 Elite. Full-duplex voice loop (continuous listening, VAD, barge-in TTS) is scaffolded but not yet wired. iOS port is deferred.
+> **Status:** early. Push-to-talk, text chat, and a half-duplex hands-free voice-conversation mode (TTS replies + auto-cycling mic) work end-to-end on a Snapdragon 8 Elite. Full-duplex (barge-in / AEC) is deferred. iOS port is deferred.
 
 ## Hardware requirements
 

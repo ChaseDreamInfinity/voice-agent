@@ -1,6 +1,7 @@
 package io.github.chasedreaminfinity.voiceagent.ui.chat
 
 import android.app.Application
+import android.speech.SpeechRecognizer
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -12,12 +13,15 @@ import io.github.chasedreaminfinity.voiceagent.engine.LlmEngine
 import io.github.chasedreaminfinity.voiceagent.engine.Models
 import io.github.chasedreaminfinity.voiceagent.model.Message
 import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
+import io.github.chasedreaminfinity.voiceagent.voice.TtsEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+enum class VoicePhase { IDLE, LISTENING, THINKING, SPEAKING }
 
 data class ChatUiState(
     val messages: List<Message> = emptyList(),
@@ -27,6 +31,8 @@ data class ChatUiState(
     val error: String? = null,
     val isRecording: Boolean = false,
     val partialTranscript: String = "",
+    val voiceModeActive: Boolean = false,
+    val voicePhase: VoicePhase = VoicePhase.IDLE,
 )
 
 class ChatViewModel(
@@ -53,6 +59,9 @@ class ChatViewModel(
 
     private val speech = SpeechEngine(getApplication())
     private var speechReady = false
+
+    private var tts: TtsEngine? = null
+    private var ttsReady = false
 
     init {
         // Auto-load the model on app start so the chat UI is usable immediately
@@ -91,23 +100,55 @@ class ChatViewModel(
 
         val userMsg = Message(role = Message.Role.USER, text = text)
         val assistantMsg = Message(role = Message.Role.ASSISTANT, text = "")
-        _state.update { it.copy(messages = it.messages + userMsg + assistantMsg, isLoading = true) }
+        _state.update {
+            it.copy(
+                messages = it.messages + userMsg + assistantMsg,
+                isLoading = true,
+                voicePhase = if (it.voiceModeActive) VoicePhase.THINKING else it.voicePhase,
+            )
+        }
 
         viewModelScope.launch {
-            val sb = StringBuilder()
+            val visibleSb = StringBuilder()
+            val ttsSb = StringBuilder()
             try {
                 withContext(Dispatchers.IO) {
                     agent.run(text, history.toList()).collect { token ->
-                        sb.append(token)
+                        visibleSb.append(token)
+                        // Re-read voice-mode each iteration so a user-initiated
+                        // exitVoiceMode halts further TTS queueing. tts.stop()
+                        // alone doesn't help — subsequent QUEUE_ADD calls refill
+                        // the queue and audio resumes after the user hit "Close".
+                        if (_state.value.voiceModeActive) {
+                            ttsSb.append(token)
+                            val sentences = TtsEngine.extractSentences(ttsSb)
+                            if (sentences.isNotEmpty()) {
+                                if (_state.value.voicePhase == VoicePhase.THINKING) {
+                                    _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
+                                }
+                                sentences.forEach { tts?.speak(it, isLast = false) }
+                            }
+                        }
                         _state.update { s ->
                             val updated = s.messages.toMutableList().also {
-                                it[it.lastIndex] = assistantMsg.copy(text = sb.toString())
+                                it[it.lastIndex] = assistantMsg.copy(text = visibleSb.toString())
                             }
                             s.copy(messages = updated)
                         }
                     }
                 }
-                history.add(text to sb.toString())
+                history.add(text to visibleSb.toString())
+
+                if (_state.value.voiceModeActive) {
+                    // Empty string routes to onError; TtsEngine routes both onDone
+                    // and onError to the completion callback, so the state machine
+                    // wouldn't hang — but " " keeps the semantics clean.
+                    val tail = ttsSb.toString().trim()
+                    tts?.speak(if (tail.isEmpty()) " " else tail, isLast = true)
+                    if (_state.value.voicePhase == VoicePhase.THINKING) {
+                        _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
+                    }
+                }
             } catch (e: Exception) {
                 _state.update { s ->
                     val updated = s.messages.toMutableList().also {
@@ -115,9 +156,56 @@ class ChatViewModel(
                     }
                     s.copy(messages = updated)
                 }
+                if (_state.value.voiceModeActive) {
+                    _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
+                    startRecording()
+                }
             }
             _state.update { it.copy(isLoading = false) }
         }
+    }
+
+    fun enterVoiceMode() {
+        viewModelScope.launch {
+            if (!ttsReady) {
+                val engine = TtsEngine(getApplication())
+                val ok = engine.initialize()
+                if (!ok) {
+                    _state.update { it.copy(error = "TTS unavailable on this device") }
+                    return@launch
+                }
+                // onDone fires on the TTS internal thread — bounce to Main before
+                // touching SpeechRecognizer (CLAUDE.md TTS-thread gotcha).
+                engine.setOnDone {
+                    viewModelScope.launch(Dispatchers.Main) { onSpeakingFinished() }
+                }
+                tts = engine
+                ttsReady = true
+            }
+            _state.update {
+                it.copy(voiceModeActive = true, voicePhase = VoicePhase.LISTENING)
+            }
+            startRecording()
+        }
+    }
+
+    fun exitVoiceMode() {
+        tts?.stop()
+        speech.stopListening()
+        _state.update {
+            it.copy(
+                voiceModeActive = false,
+                voicePhase = VoicePhase.IDLE,
+                isRecording = false,
+                partialTranscript = "",
+            )
+        }
+    }
+
+    private fun onSpeakingFinished() {
+        if (!_state.value.voiceModeActive) return
+        _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
+        startRecording()
     }
 
     fun startRecording() {
@@ -135,8 +223,20 @@ class ChatViewModel(
                                 _state.update { it.copy(isRecording = false, partialTranscript = "") }
                                 if (transcript.isNotBlank()) sendMessage(transcript)
                             }
-                            is SpeechEngine.SpeechEvent.Error ->
+                            is SpeechEngine.SpeechEvent.Error -> {
                                 _state.update { it.copy(isRecording = false, partialTranscript = "") }
+                                if (_state.value.voiceModeActive) {
+                                    when (event.code) {
+                                        SpeechRecognizer.ERROR_NO_MATCH,
+                                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                                            startRecording()
+                                        else -> {
+                                            _state.update { it.copy(error = "Voice error (code ${event.code})") }
+                                            exitVoiceMode()
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -152,6 +252,7 @@ class ChatViewModel(
     }
 
     override fun onCleared() {
+        tts?.shutdown()
         speech.destroy()
         llm.close()
     }
