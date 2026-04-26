@@ -1,0 +1,36 @@
+[versions]
+agp = "8.13.2"
+kotlin = "2.3.0"
+ksp = "2.3.7"
+compose-bom = "2025.04.00"
+litertlm = "0.10.2"
+android-vad = "2.0.10"
+kotlinx-serialization = "1.7.3"
+coroutines = "1.9.0"
+lifecycle = "2.8.7"
+activity-compose = "1.9.3"
+
+[libraries]
+litertlm-android      = { module = "com.google.ai.edge.litertlm:litertlm-android",          version.ref = "litertlm" }
+
+compose-bom           = { group = "androidx.compose",  name = "compose-bom",                version.ref = "compose-bom" }
+compose-ui            = { group = "androidx.compose.ui", name = "ui" }
+compose-ui-tooling    = { group = "androidx.compose.ui", name = "ui-tooling" }
+compose-ui-preview    = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+compose-material3     = { group = "androidx.compose.material3", name = "material3" }
+compose-icons         = { group = "androidx.compose.material", name = "material-icons-extended" }
+
+activity-compose      = { module = "androidx.activity:activity-compose",                     version.ref = "activity-compose" }
+lifecycle-viewmodel   = { module = "androidx.lifecycle:lifecycle-viewmodel-compose",         version.ref = "lifecycle" }
+lifecycle-runtime     = { module = "androidx.lifecycle:lifecycle-runtime-ktx",               version.ref = "lifecycle" }
+
+android-vad-silero    = { module = "com.github.gkonovalov.android-vad:silero",              version.ref = "android-vad" }
+
+kotlinx-serialization = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json",      version.ref = "kotlinx-serialization" }
+kotlinx-coroutines    = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android",      version.ref = "coroutines" }
+
+[plugins]
+android-application   = { id = "com.android.application",                    version.ref = "agp" }
+kotlin-android        = { id = "org.jetbrains.kotlin.android",               version.ref = "kotlin" }
+kotlin-compose        = { id = "org.jetbrains.kotlin.plugin.compose",        version.ref = "kotlin" }
+kotlin-serialization  = { id = "org.jetbrains.kotlin.plugin.serialization",  version.ref = "kotlin" }

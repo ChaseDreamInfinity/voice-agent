@@ -1,0 +1,107 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+android {
+    namespace = "io.github.chasedreaminfinity.voiceagent"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "io.github.chasedreaminfinity.voiceagent"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    androidResources {
+        noCompress += "litertlm"
+        noCompress += "bin"
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        jniLibs {
+            useLegacyPackaging = true  // extract .so to disk — required for 16KB page-size compat
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+// Strip developer hostname from JUnit XML reports so test artifacts are safe
+// to publish (open-source repo, CI, contributor PRs). Gradle's built-in JUnit
+// XML writer hardcodes InetAddress.getLocalHost().getHostName() with no
+// config knob, so we post-process the files after each test run.
+//
+// Path values are captured at configuration time (plain String + File) so the
+// doLast block holds no live Project/Provider references — required for
+// configuration-cache compatibility (`org.gradle.configuration-cache=true`).
+tasks.withType<Test>().configureEach {
+    val resultsDir = layout.buildDirectory.dir("test-results/$name").get().asFile
+    doLast {
+        if (!resultsDir.exists()) return@doLast
+        val pattern = Regex("""hostname="[^"]*"""")
+        resultsDir.walkTopDown()
+            .filter { it.isFile && it.extension == "xml" }
+            .forEach { f ->
+                val original = f.readText()
+                val cleaned = pattern.replace(original, """hostname="anonymous"""")
+                if (cleaned != original) f.writeText(cleaned)
+            }
+    }
+}
+
+dependencies {
+    // On-device LLM inference
+    implementation(libs.litertlm.android)
+
+    // Compose
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.preview)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.icons)
+    implementation(libs.activity.compose)
+    implementation(libs.lifecycle.viewmodel)
+    implementation(libs.lifecycle.runtime)
+
+    // VAD — Silero variant only; YAMNet sub-artifact pulls in TFLite (libtask_audio_jni.so) which is not 16 KB-aligned
+    implementation(libs.android.vad.silero)
+
+    // Serialization & coroutines
+    implementation(libs.kotlinx.serialization)
+    implementation(libs.kotlinx.coroutines)
+
+    debugImplementation(libs.compose.ui.tooling)
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+}

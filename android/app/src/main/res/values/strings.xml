@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Voice Agent</string>
+    <string name="tab_chat">Chat</string>
+    <string name="tab_voice">Voice</string>
+    <string name="hint_message">Message…</string>
+    <string name="send">Send</string>
+    <string name="load_model">Load Model</string>
+    <string name="model_path_hint">Model file path on device</string>
+</resources>
