@@ -4,6 +4,13 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Required so VoiceAudioRouting (owned by ChatViewModel) can flip
+         AudioManager.mode into MODE_IN_COMMUNICATION (engages the AEC
+         reference path) and force speaker routing for TTS playback on
+         the loud bottom speaker rather than the earpiece for the
+         whole voice-mode session. Without this permission both calls
+         are silently no-op'd on Android 14+. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Camera is optional — the voice-conversation mode has an opt-in vision
          channel, but the app installs and runs fine on camera-less devices

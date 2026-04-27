@@ -23,6 +23,7 @@ import io.github.chasedreaminfinity.voiceagent.voice.LanguageDetector
 import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
 import io.github.chasedreaminfinity.voiceagent.voice.SentenceExtractor
 import io.github.chasedreaminfinity.voiceagent.voice.TtsEngineApi
+import io.github.chasedreaminfinity.voiceagent.voice.VoiceAudioRouting
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -119,6 +120,13 @@ class ChatViewModel(
 
     private var tts: TtsEngineApi? = null
     private var ttsReady = false
+
+    // Owns the audio mode + speaker routing for the entire voice-mode
+    // session (independent of mic-capture stop/restart cycles per turn).
+    // Without this living above the per-turn lifecycle, the second
+    // sentence onward in a TTS reply routes to the earpiece while the
+    // mic-stop tears down the routing asynchronously.
+    private val voiceAudioRouting = VoiceAudioRouting(getApplication())
 
     private val languageDetector = LanguageDetector()
     // BCP-47 tag for the language we believe the conversation is currently in.
@@ -369,6 +377,11 @@ class ChatViewModel(
             // hold the mic exclusively. Stop the recognizer before opening
             // AudioRecord so the handoff is clean.
             speech.stopListening()
+            // Acquire MODE_IN_COMMUNICATION + speaker routing for the
+            // entire voice-mode session. Lives above the per-turn
+            // capture lifecycle so TTS sentences after the first one
+            // also play through the loud speaker, not the earpiece.
+            voiceAudioRouting.acquire()
             _state.update {
                 it.copy(voiceModeActive = true, voicePhase = VoicePhase.LISTENING)
             }
@@ -393,6 +406,10 @@ class ChatViewModel(
         // voice mode without paying provider-init cost again. release() is
         // deferred to onCleared.
         cameraEngineInstance?.detach()
+        // Restore the system audio mode + clear the forced speaker
+        // routing so other apps don't inherit our IN_COMMUNICATION
+        // state. Idempotent: a duplicate exitVoiceMode is a no-op.
+        voiceAudioRouting.release()
         _state.update {
             it.copy(
                 voiceModeActive = false,
@@ -819,6 +836,9 @@ class ChatViewModel(
         // individual ViewModel — calling shutdown() at onCleared would
         // permanently disable TTS for any subsequent ViewModel (e.g.
         // after a configuration-change recreation).
+        // Belt-and-braces: ensure audio routing is restored even if
+        // the activity is killed without an exitVoiceMode pass.
+        voiceAudioRouting.release()
         speech.destroy()
         audioCapture?.release()
         cameraEngineInstance?.release()
