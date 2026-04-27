@@ -1,19 +1,17 @@
 package io.github.chasedreaminfinity.voiceagent.tools
 
 import io.github.chasedreaminfinity.voiceagent.memory.FactCategory
+import io.github.chasedreaminfinity.voiceagent.memory.FakeEpisodeDao
+import io.github.chasedreaminfinity.voiceagent.memory.FakeFactDao
 import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class MemoryToolsTest {
 
-    @get:Rule val tmp = TemporaryFolder()
-
     @Test fun `rememberFact persists with parsed category`() {
-        val store = MemoryStore(tmp.root)
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao())
         val tools = MemoryTools(store)
 
         val result = tools.rememberFact("favorite_lang", "Kotlin", "preferences")
@@ -24,7 +22,7 @@ class MemoryToolsTest {
     }
 
     @Test fun `rememberFact normalizes key to snake_case lowercase`() {
-        val store = MemoryStore(tmp.root)
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao())
         val tools = MemoryTools(store)
 
         tools.rememberFact("  Employer  ", "Globex", "demographics")
@@ -33,7 +31,7 @@ class MemoryToolsTest {
     }
 
     @Test fun `rememberFact with unknown category falls back to OTHER`() {
-        val store = MemoryStore(tmp.root)
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao())
         val tools = MemoryTools(store)
 
         tools.rememberFact("hobby", "climbing", "not-a-real-category")
@@ -42,7 +40,7 @@ class MemoryToolsTest {
     }
 
     @Test fun `rememberFact rejects empty key or value`() {
-        val store = MemoryStore(tmp.root)
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao())
         val tools = MemoryTools(store)
 
         val result = tools.rememberFact("", "value", "other")
@@ -52,7 +50,7 @@ class MemoryToolsTest {
     }
 
     @Test fun `forgetFact removes by key`() {
-        val store = MemoryStore(tmp.root)
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao())
         val tools = MemoryTools(store)
 
         tools.rememberFact("name", "Alice", "demographics")
@@ -63,7 +61,7 @@ class MemoryToolsTest {
     }
 
     @Test fun `noteThis stores in working memory`() {
-        val store = MemoryStore(tmp.root)
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao())
         val tools = MemoryTools(store)
 
         tools.noteThis("mood", "energetic")

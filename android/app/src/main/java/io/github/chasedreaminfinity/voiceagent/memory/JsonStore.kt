@@ -5,10 +5,12 @@ import kotlinx.serialization.serializer
 import java.io.File
 
 /**
- * Atomic JSON file persistence for memory tiers. One file per record type
- * (e.g. `facts.json`, `episodes.json`). Designed for small data (hundreds of
- * facts, dozens of episodes) — every save is a full rewrite. If the corpus
- * grows past that scale, swap to Room without touching callers.
+ * Atomic JSON file persistence — **legacy / migration-only**. The durable
+ * memory tiers are now backed by Room (see `memory/db/AppDatabase.kt`);
+ * this class is retained solely so [MemoryStore]'s one-shot JSON→Room
+ * migration on first launch can read the previous build's `facts.json` /
+ * `episodes.json`. No new code paths should write through it; once every
+ * install has migrated past the cutover build, this file can be deleted.
  *
  * Atomicity: writes go to `<name>.json.tmp` and are renamed over the target,
  * so a crash mid-write leaves the previous file intact. Reads return an

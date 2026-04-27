@@ -6,19 +6,30 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class MemoryStoreTest {
 
-    @get:Rule val tmp = TemporaryFolder()
+    /**
+     * Build a `MemoryStore` backed by fresh in-memory fakes. Used at the
+     * start of each test to get an isolated store. To simulate a process
+     * restart against the same persisted state, build two stores that
+     * share the same DAO instances (see the orphan-GC tests below).
+     */
+    private fun freshStore(
+        factDao: FakeFactDao = FakeFactDao(),
+        episodeDao: FakeEpisodeDao = FakeEpisodeDao(),
+    ) = MemoryStore(factDao = factDao, episodeDao = episodeDao)
 
     @Test fun `upsertFact persists across instances`() = runTest {
-        val a = MemoryStore(tmp.root)
+        val factDao = FakeFactDao()
+        val episodeDao = FakeEpisodeDao()
+        val a = freshStore(factDao, episodeDao)
         a.upsertFact("name", "Alice", FactCategory.DEMOGRAPHICS)
 
-        val b = MemoryStore(tmp.root)
+        // Construct a "new" store against the same DAOs — mirrors
+        // process restart (Room would re-read from the same DB file).
+        val b = freshStore(factDao, episodeDao)
         val facts = b.allFacts()
         assertEquals(1, facts.size)
         assertEquals("name", facts[0].key)
@@ -27,7 +38,7 @@ class MemoryStoreTest {
     }
 
     @Test fun `upsertFact on same key replaces value`() = runTest {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
         s.upsertFact("employer", "Acme")
         s.upsertFact("employer", "Globex", FactCategory.DEMOGRAPHICS)
 
@@ -38,7 +49,7 @@ class MemoryStoreTest {
     }
 
     @Test fun `forgetFact removes and reports`() = runTest {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
         s.upsertFact("nickname", "Ali")
         assertTrue(s.forgetFact("nickname"))
         assertFalse(s.forgetFact("nickname"))
@@ -46,7 +57,7 @@ class MemoryStoreTest {
     }
 
     @Test fun `working notes are session-scoped`() = runTest {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
         s.startSession()
         s.noteWorking("mood", "stressed")
         assertEquals(1, s.workingNotes().size)
@@ -64,11 +75,12 @@ class MemoryStoreTest {
         // orphan should disappear from disk — it has no retrieval
         // value (recentEpisodes already filters summary == null) and
         // contributes nothing but noise.
-        val first = MemoryStore(tmp.root)
+        val factDao = FakeFactDao()
+        val episodeDao = FakeEpisodeDao()
+        val first = freshStore(factDao, episodeDao)
         val orphaned = first.startSession()
-        // Reload from disk WITHOUT calling endSession on the prior
-        // instance — mirrors a crashed process.
-        val second = MemoryStore(tmp.root)
+        // New store sees the same DAOs — mirrors process restart.
+        val second = freshStore(factDao, episodeDao)
         second.startSession()
         assertTrue(
             "orphan should be removed",
@@ -77,16 +89,14 @@ class MemoryStoreTest {
     }
 
     @Test fun `startSession also drops cleanly-ended-but-summary-null rows`() = runTest {
-        // The "summary-null" cleanup catches two failure modes in one
-        // sweep — both pure orphans (above) and sessions where
-        // endSession ran but the summary task was interrupted.
-        val first = MemoryStore(tmp.root)
+        val factDao = FakeFactDao()
+        val episodeDao = FakeEpisodeDao()
+        val first = freshStore(factDao, episodeDao)
         val ended = first.startSession()
         first.endSession()
-        // Note: no setSessionSummary — mirrors "summary task got
-        // interrupted before it finished". endedAt is set; summary null.
+        // No setSessionSummary — mirrors "summary task got interrupted".
 
-        val second = MemoryStore(tmp.root)
+        val second = freshStore(factDao, episodeDao)
         second.startSession()
         assertTrue(
             "summary-null cleanly-ended row should still be removed",
@@ -95,7 +105,7 @@ class MemoryStoreTest {
     }
 
     @Test fun `recentEpisodes excludes current and unsummarized`() = runTest {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
 
         // Past session — completed and summarized.
         val past = s.startSession()
@@ -109,12 +119,12 @@ class MemoryStoreTest {
     }
 
     @Test fun `buildContext returns null when nothing stored`() {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
         assertNull(s.buildContext())
     }
 
     @Test fun `buildContext renders facts grouped by category`() = runTest {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
         s.upsertFact("name", "Alice", FactCategory.DEMOGRAPHICS)
         s.upsertFact("employer", "Globex", FactCategory.DEMOGRAPHICS)
         s.upsertFact("favorite_food", "Thai curry", FactCategory.PREFERENCES)
@@ -131,7 +141,7 @@ class MemoryStoreTest {
     }
 
     @Test fun `buildContext includes recent episode summaries`() = runTest {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
         val past = s.startSession()
         s.endSession()
         s.setSessionSummary(past, "The user discussed Hawaii.", emptyList(), emptyList())
@@ -143,7 +153,7 @@ class MemoryStoreTest {
     }
 
     @Test fun `buildContext includes working notes when present`() = runTest {
-        val s = MemoryStore(tmp.root)
+        val s = freshStore()
         s.startSession()
         s.noteWorking("mood", "in a hurry")
 

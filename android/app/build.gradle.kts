@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
 }
 
 android {
@@ -48,12 +49,27 @@ android {
             useLegacyPackaging = true  // extract .so to disk — required for 16KB page-size compat
         }
     }
+
+    // android.util.Log isn't available in JVM unit tests — without this, any
+    // production code path that calls Log.* throws "Method X in android.util.Log
+    // not mocked." MemoryStore's migration logger trips this. Returning
+    // defaults stubs Log methods to no-ops; tests stay pure-JVM (no Robolectric).
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
+}
+
+// Room schema export — KSP writes baseline schema JSON to app/schemas/ so
+// future Room migrations have a canonical reference to diff against.
+// Without this, AppDatabase(exportSchema = true) errors at compile time.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 // Strip developer hostname from JUnit XML reports so test artifacts are safe
@@ -105,6 +121,13 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+
+    // Room — durable typed storage for the memory tiers (facts, episodes).
+    // Replaces the earlier JSON file-per-tier approach. ksp (vs kapt) keeps
+    // the build fast and aligns with Kotlin 2.3.
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
 
     // Serialization & coroutines
     implementation(libs.kotlinx.serialization)

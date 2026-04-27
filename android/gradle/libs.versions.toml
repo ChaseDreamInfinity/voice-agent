@@ -1,6 +1,9 @@
 [versions]
 agp = "8.13.2"
 kotlin = "2.3.0"
+# KSP 2.3.7 is the closest published KSP for Kotlin 2.3.x — KSP 2.x's
+# version no longer 1:1-tracks Kotlin's, so a minor mismatch with our
+# pinned 2.3.0 Kotlin is expected. Verified to compile Room codegen.
 ksp = "2.3.7"
 compose-bom = "2025.04.00"
 litertlm = "0.10.2"
@@ -11,6 +14,7 @@ lifecycle = "2.8.7"
 activity-compose = "1.9.3"
 mlkit-language-id = "17.0.6"
 camerax = "1.5.0"
+room = "2.7.0"
 
 [libraries]
 litertlm-android      = { module = "com.google.ai.edge.litertlm:litertlm-android",          version.ref = "litertlm" }
@@ -34,6 +38,10 @@ androidx-camera-camera2   = { module = "androidx.camera:camera-camera2",   versi
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view      = { module = "androidx.camera:camera-view",      version.ref = "camerax" }
 
+androidx-room-runtime  = { module = "androidx.room:room-runtime",  version.ref = "room" }
+androidx-room-ktx      = { module = "androidx.room:room-ktx",      version.ref = "room" }
+androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
+
 kotlinx-serialization = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json",      version.ref = "kotlinx-serialization" }
 kotlinx-coroutines    = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android",      version.ref = "coroutines" }
 
@@ -42,3 +50,4 @@ android-application   = { id = "com.android.application",                    ver
 kotlin-android        = { id = "org.jetbrains.kotlin.android",               version.ref = "kotlin" }
 kotlin-compose        = { id = "org.jetbrains.kotlin.plugin.compose",        version.ref = "kotlin" }
 kotlin-serialization  = { id = "org.jetbrains.kotlin.plugin.serialization",  version.ref = "kotlin" }
+ksp                   = { id = "com.google.devtools.ksp",                    version.ref = "ksp" }

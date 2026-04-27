@@ -29,7 +29,7 @@ class VoiceAgentApp : Application() {
         Models.all.firstOrNull { it.fileName == savedFileName }?.let { Models.current = it }
 
         llm = LlmEngine(this)
-        memory = MemoryStore(this)
+        memory = MemoryStore.create(this)
         agent = AgentEngine(
             llm = llm,
             toolSets = listOf(BuiltinTools(this), MemoryTools(memory)),
