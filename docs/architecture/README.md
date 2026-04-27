@@ -6,7 +6,7 @@ Hand-crafted SVGs in the app's Nordic palette. Open in any browser, in VS Code's
 
 [`01-data-flow.svg`](01-data-flow.svg)
 
-A single voice-conversation turn from utterance to streaming reply. Five stages: User → AudioCapture+VAD (+ optional CameraEngine) → AgentEngine (two-pass) → LlmEngine → ChatScreen + TtsEngine. Happy path only — no tool calls. The camera card is opt-in: with it on, pass 2 carries `Content.ImageBytes + Content.Text`; without it, pass 2 is text-only. (Push-to-talk text mode swaps `SpeechEngine` in for the capture stage and skips TTS — not depicted to keep the diagram focused.)
+A single voice-conversation turn from utterance to streaming reply. Five stages: User → AudioCapture+VAD (+ optional CameraEngine) → AgentEngine (two-pass) → LlmEngine → ChatScreen + TtsEngine. Happy path only — no tool calls. Barge-in is orthogonal to this path (a `SpeechStart` during THINKING/SPEAKING cancels the in-flight turn and halts TTS; a footer note in the diagram covers this). The camera card is opt-in: with it on, pass 2 carries `Content.ImageBytes + Content.Text`; without it, pass 2 is text-only. (Push-to-talk text mode swaps `SpeechEngine` in for the capture stage and skips TTS — not depicted to keep the diagram focused.)
 
 ![data flow](01-data-flow.svg)
 

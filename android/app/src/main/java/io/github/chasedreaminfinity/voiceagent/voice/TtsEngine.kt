@@ -14,6 +14,22 @@ class TtsEngine(private val context: Context) {
     private var onDoneCallback: (() -> Unit)? = null
     private val lastUtteranceId = "LAST"
 
+    // Set true by stop() so the completion callback (which fires via onError
+    // on a stopped utterance) doesn't re-arm the mic during a barge-in.
+    // Cleared on the next speak(..., isLast = true) so normal turns work
+    // unchanged. @Volatile because stop() runs on the caller thread (Main)
+    // while the listener fires on TTS internals.
+    //
+    // Residual race: Android's UtteranceProgressListener delivery is best-
+    // effort; if onError for the stop()-aborted utterance is delivered
+    // *after* the next turn's speak(isLast=true) has already cleared the
+    // flag, the old utterance's "completion" can fire onDoneCallback and
+    // double-arm the mic. In practice the new turn's transcribe pass takes
+    // ~hundreds of ms (much longer than TTS callback delivery), so the flag
+    // is still set when the late onError arrives. Don't remove this flag
+    // assuming onError is always delivered before stop() returns — it isn't.
+    @Volatile private var suppressOnDone: Boolean = false
+
     suspend fun initialize(): Boolean = suspendCancellableCoroutine { cont ->
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -33,7 +49,16 @@ class TtsEngine(private val context: Context) {
                     override fun onError(utteranceId: String?) = completeIfLast(utteranceId)
 
                     private fun completeIfLast(id: String?) {
-                        if (id == lastUtteranceId) onDoneCallback?.invoke()
+                        if (id != lastUtteranceId) return
+                        if (suppressOnDone) {
+                            // Barge-in path: stop() set the flag so the
+                            // mic-re-arm callback doesn't double-fire
+                            // alongside the new turn ChatViewModel just
+                            // started. Don't clear the flag here — the
+                            // next speak(isLast=true) will reset it.
+                            return
+                        }
+                        onDoneCallback?.invoke()
                     }
                 })
                 cont.resume(true)
@@ -77,11 +102,22 @@ class TtsEngine(private val context: Context) {
 
     /** Feed a sentence chunk. [isLast] triggers the done callback after this chunk finishes. */
     fun speak(chunk: String, isLast: Boolean = false) {
+        // Clear the barge-in suppression on the queueing of a new last-chunk
+        // so the next normal turn's onDone fires the mic re-arm.
+        if (isLast) suppressOnDone = false
         val id = if (isLast) lastUtteranceId else UUID.randomUUID().toString()
         tts?.speak(chunk, TextToSpeech.QUEUE_ADD, null, id)
     }
 
+    /**
+     * Halt TTS immediately and suppress the completion callback that would
+     * otherwise fire (TextToSpeech.stop() routes the in-flight utterance
+     * through onError, which our listener funnels into completeIfLast — see
+     * CLAUDE.md TTS notes). Used by ChatViewModel's barge-in handler so the
+     * mic-re-arm callback doesn't race the new turn the user just started.
+     */
     fun stop() {
+        suppressOnDone = true
         tts?.stop()
     }
 

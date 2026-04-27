@@ -175,9 +175,11 @@
 
   <!-- ── footer note ──────────────────────────────────────────── -->
   <line x1="70" y1="552" x2="1330" y2="552" stroke="#E2DDD2" stroke-width="1"/>
-  <text x="70" y="578" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="500"
+  <text x="70" y="572" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="500"
         fill="#6E6A62">Voice-conversation mode happy path. Camera card is opt-in; without it, pass 2 is text-only.</text>
-  <text x="70" y="596" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="400"
+  <text x="70" y="588" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="400"
+        fill="#9A9285">Barge-in is orthogonal to this path: <tspan font-family="ui-monospace, monospace" fill="#6E6A62">SpeechStart</tspan> during THINKING/SPEAKING cancels the in-flight turn and halts TTS; capture continues uninterrupted.</text>
+  <text x="70" y="604" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="400"
         fill="#9A9285">Push-to-talk text mode swaps <tspan font-family="ui-monospace, monospace" fill="#6E6A62">SpeechEngine</tspan> in for the capture stage and skips TTS · tool-call detour → see 02-tool-call-loop.svg</text>
   <text x="1330" y="578" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="500"
         letter-spacing="1.5" fill="#B07A65" text-anchor="end">VOICE AGENT</text>

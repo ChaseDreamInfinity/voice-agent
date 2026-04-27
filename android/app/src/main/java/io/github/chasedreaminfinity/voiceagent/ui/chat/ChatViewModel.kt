@@ -23,7 +23,9 @@ import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
 import io.github.chasedreaminfinity.voiceagent.voice.TtsEngine
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -94,6 +96,12 @@ class ChatViewModel(
     // toggle voice mode.
     private var audioCapture: AudioCaptureEngine? = null
     private var audioCaptureReady = false
+
+    // Tracks the in-flight voice turn so barge-in can cancel it. Reassigned
+    // each time sendAudioMessage launches a new turn; cancelled by the
+    // SpeechStart handler when VAD detects user speech during THINKING or
+    // SPEAKING. null when no turn is in flight.
+    private var inFlightTurn: Job? = null
 
     // Vision channel: lazy-created on first cameraActive=true. Lifecycle is
     // bound from ChatScreen via [CameraEngine.attach]; this field just holds
@@ -348,6 +356,10 @@ class ChatViewModel(
     fun exitVoiceMode() {
         tts?.stop()
         audioCapture?.stop()
+        // Cancel any in-flight turn so the agent.run flow unwinds cleanly
+        // before we tear down voice state. Mirrors the barge-in path.
+        inFlightTurn?.cancel()
+        inFlightTurn = null
         speech.stopListening()
         // Detach (but don't release) the camera so the user can re-enter
         // voice mode without paying provider-init cost again. release() is
@@ -399,15 +411,21 @@ class ChatViewModel(
 
     private fun onSpeakingFinished() {
         if (!_state.value.voiceModeActive) return
+        // Capture is continuous now (re-armed inside the Final event
+        // handler), so we just flip the phase. No start() call needed —
+        // calling it would be a no-op anyway since the capture loop is
+        // already running, but leaving it out keeps the state machine
+        // honest about who owns the mic lifecycle.
         _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
-        startVoiceCapture()
     }
 
     /**
      * Voice-conversation mode capture. Lazy-creates [AudioCaptureEngine] +
      * subscribes to its event flow once; subsequent calls just re-arm the
-     * existing engine. Endpointing is owned by Silero VAD inside
-     * AudioCaptureEngine — we just react to [AudioCaptureEngine.AudioCaptureEvent.Final].
+     * existing engine. Capture is **continuous** across the entire voice-
+     * mode session: after a [Final] endpoint, we immediately re-arm so a
+     * subsequent [SpeechStart] can be detected while the agent is still
+     * THINKING or SPEAKING — that's how barge-in works.
      */
     private fun startVoiceCapture() {
         if (!audioCaptureReady) {
@@ -419,9 +437,16 @@ class ChatViewModel(
                     when (event) {
                         is AudioCaptureEngine.AudioCaptureEvent.Started ->
                             _state.update { it.copy(isRecording = true, partialTranscript = "") }
+                        is AudioCaptureEngine.AudioCaptureEvent.SpeechStart ->
+                            handleSpeechStart()
                         is AudioCaptureEngine.AudioCaptureEvent.Final -> {
                             _state.update { it.copy(isRecording = false) }
                             Log.d(TAG, "captured pcm bytes=${event.pcm.size}")
+                            // Capture loop is continuous — it auto-resets
+                            // per-utterance state after Final and keeps
+                            // reading, so a barge-in SpeechStart during
+                            // the next THINKING/SPEAKING is detectable
+                            // without an explicit re-arm here.
                             if (event.pcm.isNotEmpty()) sendAudioMessage(event.pcm)
                         }
                         is AudioCaptureEngine.AudioCaptureEvent.Error -> {
@@ -439,6 +464,45 @@ class ChatViewModel(
             }
         }
         audioCapture?.start()
+    }
+
+    /**
+     * VAD detected speech-onset. During LISTENING this is just the start of
+     * a normal turn — the existing Final-event flow handles it, no action
+     * here. During THINKING or SPEAKING this is **barge-in**: the user is
+     * cutting in over the assistant. Halt TTS, cancel the in-flight agent
+     * coroutine, and flip back to LISTENING. The capture loop continues
+     * collecting the interrupting utterance and will fire its own Final
+     * event when the user finishes — which the standard Final handler
+     * picks up as the next turn.
+     */
+    private fun handleSpeechStart() {
+        val phase = _state.value.voicePhase
+        if (phase != VoicePhase.THINKING && phase != VoicePhase.SPEAKING) return
+        Log.d(TAG, "Barge-in detected during $phase")
+        tts?.stop()                  // sets suppressOnDone, halts speech
+        inFlightTurn?.cancel()       // throws CancellationException up the agent.run flow
+        // Null the field so a later exitVoiceMode() doesn't re-cancel an
+        // already-cancelled job. The cancelled coroutine's finally block
+        // uses Job-equality (coroutineContext[Job] === inFlightTurn) and
+        // tolerates this null cleanly.
+        inFlightTurn = null
+        _state.update { s ->
+            // Replace the placeholder USER bubble (still showing
+            // VOICE_PLACEHOLDER because the cancelled turn never reached
+            // its onTranscript callback) with VOICE_FALLBACK so the chat
+            // history isn't a permanent eyesore. Keep the half-emitted
+            // ASSISTANT bubble text as-is — user can see what got cut off.
+            val msgs = s.messages.toMutableList()
+            val userIdx = msgs.indexOfLast {
+                it.role == Message.Role.USER && it.text == VOICE_PLACEHOLDER
+            }
+            if (userIdx >= 0) msgs[userIdx] = msgs[userIdx].copy(text = VOICE_FALLBACK)
+            s.copy(
+                messages = msgs,
+                voicePhase = VoicePhase.LISTENING,
+            )
+        }
     }
 
     /**
@@ -473,7 +537,7 @@ class ChatViewModel(
         // still relevant to the question they just asked.
         val cameraOn = _state.value.cameraActive
 
-        viewModelScope.launch {
+        inFlightTurn = viewModelScope.launch {
             val visibleSb = StringBuilder()
             val ttsSb = StringBuilder()
             var ttsUnlocked = false
@@ -557,6 +621,13 @@ class ChatViewModel(
                         _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
                     }
                 }
+            } catch (e: CancellationException) {
+                // Barge-in path. handleSpeechStart already fixed up the UI
+                // state (placeholder USER bubble → fallback, phase → LISTENING),
+                // so don't overwrite the assistant bubble — let the user see
+                // whatever streamed before the interrupt.
+                Log.d(TAG, "Turn cancelled (barge-in)")
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "sendAudioMessage stream failed", e)
                 _state.update { s ->
@@ -573,10 +644,19 @@ class ChatViewModel(
                 }
                 if (_state.value.voiceModeActive) {
                     _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
-                    startVoiceCapture()
+                    // Capture is continuous now — no manual re-arm needed.
+                }
+            } finally {
+                // Only flip isLoading if this is still the active turn.
+                // Barge-in cancels this coroutine and starts a new turn,
+                // which has already set isLoading = true; if we updated
+                // unconditionally, our finally (running after the new
+                // turn's setup) would clobber that. Compare Jobs to tell
+                // "us" from "the next turn".
+                if (coroutineContext[Job] === inFlightTurn) {
+                    _state.update { it.copy(isLoading = false) }
                 }
             }
-            _state.update { it.copy(isLoading = false) }
         }
     }
 

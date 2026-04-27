@@ -2,7 +2,7 @@
 
 On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying model is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
-> **Status:** early. Push-to-talk, text chat, and a half-duplex hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies + auto-cycling mic) work end-to-end on a Snapdragon 8 Elite. Full-duplex (barge-in / AEC) is deferred. iOS port is deferred.
+> **Status:** early. Push-to-talk, text chat, and a hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies + barge-in) work end-to-end on a Snapdragon 8 Elite. Barge-in uses `VOICE_COMMUNICATION` HAL-level AEC + best-effort software `AcousticEchoCanceler`; per-phase VAD threshold tuning is the next step. iOS port is deferred.
 
 ## Hardware requirements
 
