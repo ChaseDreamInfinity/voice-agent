@@ -57,6 +57,43 @@ class MemoryStoreTest {
         assertEquals(0, s.workingNotes().size)
     }
 
+    @Test fun `startSession drops summary-less rows`() = runTest {
+        // Simulate a prior process death: a session was started but
+        // endSession + summarization never ran (app crash, swipe-away,
+        // or interrupted summary task). On the next startSession the
+        // orphan should disappear from disk — it has no retrieval
+        // value (recentEpisodes already filters summary == null) and
+        // contributes nothing but noise.
+        val first = MemoryStore(tmp.root)
+        val orphaned = first.startSession()
+        // Reload from disk WITHOUT calling endSession on the prior
+        // instance — mirrors a crashed process.
+        val second = MemoryStore(tmp.root)
+        second.startSession()
+        assertTrue(
+            "orphan should be removed",
+            second.allEpisodes().none { it.sessionId == orphaned },
+        )
+    }
+
+    @Test fun `startSession also drops cleanly-ended-but-summary-null rows`() = runTest {
+        // The "summary-null" cleanup catches two failure modes in one
+        // sweep — both pure orphans (above) and sessions where
+        // endSession ran but the summary task was interrupted.
+        val first = MemoryStore(tmp.root)
+        val ended = first.startSession()
+        first.endSession()
+        // Note: no setSessionSummary — mirrors "summary task got
+        // interrupted before it finished". endedAt is set; summary null.
+
+        val second = MemoryStore(tmp.root)
+        second.startSession()
+        assertTrue(
+            "summary-null cleanly-ended row should still be removed",
+            second.allEpisodes().none { it.sessionId == ended },
+        )
+    }
+
     @Test fun `recentEpisodes excludes current and unsummarized`() = runTest {
         val s = MemoryStore(tmp.root)
 

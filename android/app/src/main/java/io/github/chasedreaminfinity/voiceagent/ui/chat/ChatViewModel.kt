@@ -10,6 +10,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.chasedreaminfinity.voiceagent.VoiceAgentApp
 import io.github.chasedreaminfinity.voiceagent.engine.AgentEngine
+import io.github.chasedreaminfinity.voiceagent.engine.HistoryTurn
 import io.github.chasedreaminfinity.voiceagent.engine.LlmEngine
 import io.github.chasedreaminfinity.voiceagent.engine.ModelProfile
 import io.github.chasedreaminfinity.voiceagent.engine.Models
@@ -46,6 +47,7 @@ data class ChatUiState(
     val voiceModeActive: Boolean = false,
     val voicePhase: VoicePhase = VoicePhase.IDLE,
     val cameraActive: Boolean = false,
+    val cameraIsFront: Boolean = false,
     val activeModel: ModelProfile = Models.current,
     val availableModels: List<ModelProfile> = Models.all,
 )
@@ -85,7 +87,7 @@ class ChatViewModel(
     )
     val state: StateFlow<ChatUiState> = _state
 
-    private val history = mutableListOf<Pair<String, String>>()
+    private val history = mutableListOf<HistoryTurn>()
 
     private val speech = SpeechEngine(getApplication())
     private var speechReady = false
@@ -284,7 +286,7 @@ class ChatViewModel(
                         }
                     }
                 }
-                history.add(text to visibleSb.toString())
+                history.add(HistoryTurn(text, visibleSb.toString()))
 
                 if (_state.value.voiceModeActive) {
                     // Empty string routes to onError; TtsEngine routes both onDone
@@ -357,9 +359,14 @@ class ChatViewModel(
         tts?.stop()
         audioCapture?.stop()
         // Cancel any in-flight turn so the agent.run flow unwinds cleanly
-        // before we tear down voice state. Mirrors the barge-in path.
+        // before we tear down voice state. Mirrors the barge-in path —
+        // tell the SDK first so the native worker stops, then cancel the
+        // Kotlin Job. Don't null inFlightTurn here for the same reason
+        // handleSpeechStart doesn't — the Job-equality guard in
+        // sendAudioMessage's finally needs the field to still point at
+        // the cancelled turn so isLoading flips false on cleanup.
+        llm.cancelInFlight()
         inFlightTurn?.cancel()
-        inFlightTurn = null
         speech.stopListening()
         // Detach (but don't release) the camera so the user can re-enter
         // voice mode without paying provider-init cost again. release() is
@@ -393,6 +400,17 @@ class ChatViewModel(
      */
     fun cameraEngine(): CameraEngine =
         cameraEngineInstance ?: CameraEngine(getApplication()).also { cameraEngineInstance = it }
+
+    /**
+     * Flip between back and front camera. The CameraEngine remembers its
+     * attach() inputs so this re-binds without UI involvement — the same
+     * PreviewView swaps to the other camera's stream in place.
+     */
+    fun flipCamera() {
+        if (!_state.value.cameraActive) return
+        cameraEngineInstance?.flipCamera()
+        _state.update { it.copy(cameraIsFront = cameraEngineInstance?.isFront() ?: false) }
+    }
 
     /**
      * Null-safe detach for the Composable's `onDispose` path. Calling
@@ -481,12 +499,22 @@ class ChatViewModel(
         if (phase != VoicePhase.THINKING && phase != VoicePhase.SPEAKING) return
         Log.d(TAG, "Barge-in detected during $phase")
         tts?.stop()                  // sets suppressOnDone, halts speech
+        // Abort the SDK's native sendMessageAsync FIRST. Without this, the
+        // native worker thread keeps prefilling tokens after we cancel the
+        // Kotlin Job — and the next turn's newConversation() close+create
+        // races the still-running native side, SIGSEGV-ing inside
+        // liblitertlm_jni.so. cancelProcess returns immediately; the
+        // worker winds down on its own.
+        llm.cancelInFlight()
         inFlightTurn?.cancel()       // throws CancellationException up the agent.run flow
-        // Null the field so a later exitVoiceMode() doesn't re-cancel an
-        // already-cancelled job. The cancelled coroutine's finally block
-        // uses Job-equality (coroutineContext[Job] === inFlightTurn) and
-        // tolerates this null cleanly.
-        inFlightTurn = null
+        // Don't null inFlightTurn here. The cancelled coroutine's finally
+        // block uses `coroutineContext[Job] === inFlightTurn` to tell
+        // "this turn is still the active one" (and so should clear
+        // isLoading) from "this turn was superseded by a new one" (skip
+        // the clear, the new turn owns isLoading). Nulling here would
+        // make the guard always evaluate false and leave isLoading stuck
+        // at true after a barge-in. Re-cancelling an already-cancelled
+        // Job from a later exitVoiceMode is a no-op.
         _state.update { s ->
             // Replace the placeholder USER bubble (still showing
             // VOICE_PLACEHOLDER because the cancelled turn never reached
@@ -530,6 +558,12 @@ class ChatViewModel(
         }
 
         val capturedTranscript = AtomicReference<String?>(null)
+        // Holds the JPEG captured by burst-pick so the success path can
+        // append it to history (enables "what about that part?" follow-ups
+        // without re-pointing the camera). AtomicReference because the
+        // assignment happens on Dispatchers.IO and the read happens on
+        // Main after withContext returns.
+        val capturedImage = AtomicReference<ByteArray?>(null)
         val streamStartMs = System.currentTimeMillis()
         // Snapshot cameraActive once at endpoint. Holding off the capture
         // until inside the IO coroutine keeps the call site declarative; if
@@ -543,7 +577,12 @@ class ChatViewModel(
             var ttsUnlocked = false
             try {
                 withContext(Dispatchers.IO) {
-                    val image = if (cameraOn) cameraEngineInstance?.captureJpeg() else null
+                    // Burst-pick the sharpest of N=2 frames when the camera
+                    // is on. A single shot can land mid-shake (especially
+                    // with hand-held framing); cheap to take a second frame
+                    // and pick the higher-Laplacian-variance one.
+                    val image = if (cameraOn) cameraEngineInstance?.captureBest() else null
+                    capturedImage.set(image)
                     if (cameraOn) Log.d(TAG, "vision: captured ${image?.size ?: 0} jpeg bytes")
                     agent.run(audioBytes, image, history.toList()) { transcript ->
                         Log.d(TAG, "transcript: '${transcript.take(80)}'")
@@ -600,8 +639,14 @@ class ChatViewModel(
                 // AgentEngine.run(audio) guarantees onTranscript fires before
                 // the reply pass starts (with "[unintelligible audio]" if the
                 // transcribe stream produced nothing), so capturedTranscript
-                // is non-null on the success path.
-                history.add((capturedTranscript.get() ?: VOICE_FALLBACK) to visibleSb.toString())
+                // is non-null on the success path. Image is null when the
+                // camera was off or capture failed; either way the next
+                // turn's history will reflect what actually happened.
+                history.add(HistoryTurn(
+                    user = capturedTranscript.get() ?: VOICE_FALLBACK,
+                    assistant = visibleSb.toString(),
+                    image = capturedImage.get(),
+                ))
 
                 if (_state.value.voiceModeActive) {
                     val tail = ttsSb.toString().trim()

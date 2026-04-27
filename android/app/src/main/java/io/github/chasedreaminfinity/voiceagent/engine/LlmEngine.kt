@@ -26,7 +26,12 @@ open class LlmEngine(
 
 
     private var engine: Engine? = null
-    private var conversation: Conversation? = null
+    // @Volatile because cancelInFlight() reads from Main while
+    // newConversation() writes from the IO dispatcher used by sendMessageAsync.
+    // Kotlin coroutines' dispatcher hop usually provides happens-before, but
+    // making the safe-publication contract explicit costs nothing at runtime
+    // and stops the compiler from being clever about caching the field.
+    @Volatile private var conversation: Conversation? = null
 
     open val isReady: Boolean get() = engine != null
 
@@ -51,9 +56,17 @@ open class LlmEngine(
         // (MobileNetV5-class for Gemma 4) has the same explicit-backend
         // requirement as audio; sending an Image content with the SDK
         // default backend SIGSEGVs at vision prefill in liblitertlm_jni
-        // (Thread-17, null deref). maxNumImages must be set so the SDK
-        // pre-allocates the image-tensor slot — we only ever send one
-        // frame per turn, so 1 is enough.
+        // (Thread-17, null deref). maxNumImages stays at 1 — the SDK
+        // appears to enforce an EXACT image count per prompt rather
+        // than a maximum, so bumping it to 2 caused INVALID_ARGUMENT
+        // ("Provided less images than expected in the prompt") on any
+        // turn that didn't carry exactly that many images. Multi-image
+        // conversation is parked behind that SDK behaviour. The other
+        // half of the rendezvous is `AgentEngine.MAX_PRIOR_IMAGES = 0`,
+        // which strips history images upstream so the count stays at
+        // exactly "current image only" or "no images" — bumping either
+        // constant requires resolving the SDK's exact-count contract
+        // first; both should move together.
         engine = Engine(
             EngineConfig(modelPath = modelPath, backend = Backend.GPU(),
                 visionBackend = Backend.CPU(),
@@ -78,7 +91,7 @@ open class LlmEngine(
      */
     open fun generateStream(
         userInput: String,
-        history: List<Pair<String, String>> = emptyList(),
+        history: List<HistoryTurn> = emptyList(),
         systemInstruction: String? = null,
         tools: List<ToolProvider> = emptyList(),
     ): Flow<String> {
@@ -98,7 +111,7 @@ open class LlmEngine(
      */
     open fun generateStream(
         audioBytes: ByteArray,
-        history: List<Pair<String, String>> = emptyList(),
+        history: List<HistoryTurn> = emptyList(),
         systemInstruction: String? = null,
         tools: List<ToolProvider> = emptyList(),
     ): Flow<String> {
@@ -122,7 +135,7 @@ open class LlmEngine(
     open fun generateStream(
         userInput: String,
         imageJpeg: ByteArray,
-        history: List<Pair<String, String>> = emptyList(),
+        history: List<HistoryTurn> = emptyList(),
         systemInstruction: String? = null,
         tools: List<ToolProvider> = emptyList(),
     ): Flow<String> {
@@ -168,7 +181,7 @@ open class LlmEngine(
     }
 
     private fun newConversation(
-        history: List<Pair<String, String>>,
+        history: List<HistoryTurn>,
         systemInstruction: String?,
         tools: List<ToolProvider>,
     ): Conversation {
@@ -177,8 +190,19 @@ open class LlmEngine(
         return eng.createConversation(
             ConversationConfig(
                 systemInstruction = systemInstruction?.let { Contents.of(it) },
-                initialMessages = history.flatMap { (u, a) ->
-                    listOf(Message.user(u), Message.model(Contents.of(a)))
+                initialMessages = history.flatMap { turn ->
+                    // When a past user turn carried an image, replay it in
+                    // initialMessages so the model can refer back to it
+                    // ("what about that other part?"). Conservative cap on
+                    // how many history images survive is enforced upstream
+                    // in AgentEngine (see capHistoryImages) — by the time
+                    // we get here, only the cap-allowed images remain set.
+                    val userContents = if (turn.image != null) {
+                        Contents.of(Content.ImageBytes(turn.image), Content.Text(turn.user))
+                    } else {
+                        Contents.of(turn.user)
+                    }
+                    listOf(Message.user(userContents), Message.model(Contents.of(turn.assistant)))
                 },
                 tools = tools,
                 automaticToolCalling = true,
@@ -198,6 +222,18 @@ open class LlmEngine(
     fun resetConversation() {
         conversation?.close()
         conversation = null
+    }
+
+    /**
+     * Abort the in-flight native sendMessageAsync if any. Used by
+     * ChatViewModel's barge-in handler so the SDK's native worker stops
+     * promptly instead of running to completion on its own thread — which
+     * would race with the next turn's `newConversation()` close+create
+     * and SIGSEGV inside `liblitertlm_jni.so`. Safe to call when nothing
+     * is in flight; the SDK's `cancelProcess()` is idempotent.
+     */
+    fun cancelInFlight() {
+        try { conversation?.cancelProcess() } catch (_: Exception) {}
     }
 
     fun close() {

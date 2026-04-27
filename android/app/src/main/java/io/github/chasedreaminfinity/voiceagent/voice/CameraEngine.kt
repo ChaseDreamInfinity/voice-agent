@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
@@ -49,6 +50,22 @@ class CameraEngine(private val context: Context) {
     // skip cleanup if the runtime type ever changed.
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
 
+    // Defaults to back camera ("the view"). flipCamera() toggles to front
+    // and re-binds; persisted across attach/detach so re-entering voice
+    // mode keeps the user's last choice.
+    @Volatile private var cameraSelector: CameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+
+    // Cached attach() inputs so flipCamera() can re-bind without round-
+    // tripping through the Composable. Cleared on release(); detach()
+    // keeps them so the next attach() (e.g., on Compose recomposition)
+    // can still flip cleanly.
+    private var lastLifecycleOwner: LifecycleOwner? = null
+    private var lastPreviewView: PreviewView? = null
+    private var lastOnError: ((String) -> Unit)? = null
+
+    /** True when the front camera is currently selected. */
+    fun isFront(): Boolean = cameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA
+
     /**
      * Bind preview + image-capture use cases to [lifecycleOwner]. Must be
      * called from the main thread. Permission failures and provider-init
@@ -65,6 +82,10 @@ class CameraEngine(private val context: Context) {
             onError("CAMERA permission not granted")
             return
         }
+        // Cache so flipCamera() can re-bind without involving the UI.
+        lastLifecycleOwner = lifecycleOwner
+        lastPreviewView = previewView
+        lastOnError = onError
 
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -96,13 +117,13 @@ class CameraEngine(private val context: Context) {
                 provider.unbindAll()
                 provider.bindToLifecycle(
                     lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    cameraSelector,
                     preview,
                     capture,
                 )
                 cameraProvider = provider
                 imageCapture = capture
-                Log.d(TAG, "CameraEngine bound (back camera, minimize-latency)")
+                Log.d(TAG, "CameraEngine bound (front=${isFront()}, minimize-latency)")
             } catch (e: Exception) {
                 Log.w(TAG, "CameraEngine bind failed", e)
                 onError("Camera bind failed: ${e.message}")
@@ -115,6 +136,25 @@ class CameraEngine(private val context: Context) {
         try { cameraProvider?.unbindAll() } catch (_: Exception) {}
         cameraProvider = null
         imageCapture = null
+    }
+
+    /**
+     * Flip between back and front camera and re-bind. Uses the lifecycle
+     * owner / preview view / error callback cached from the most recent
+     * [attach] call so the UI doesn't need to participate. No-op if attach
+     * was never called.
+     */
+    fun flipCamera() {
+        cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        val owner = lastLifecycleOwner ?: return
+        val view = lastPreviewView ?: return
+        val onError = lastOnError ?: return
+        // attach() will read cameraSelector and rebind.
+        attach(owner, view, onError)
     }
 
     /**
@@ -150,8 +190,37 @@ class CameraEngine(private val context: Context) {
         return if (rotation == 0) jpegBytes else rotateJpeg(jpegBytes, rotation)
     }
 
+    /**
+     * Capture [n] frames in quick succession and return the sharpest one,
+     * scored by [sharpness] (Laplacian variance — higher = sharper).
+     * Mitigates motion blur when the user is moving the phone or framing
+     * the shot; a single shot can land mid-shake. Default n=2 is a good
+     * balance — more frames help marginally but the 150–300 ms per
+     * `takePicture` adds up.
+     */
+    suspend fun captureBest(n: Int = 2): ByteArray? {
+        var best: ByteArray? = null
+        var bestSharpness = -1.0
+        repeat(n) { i ->
+            val bytes = captureJpeg() ?: return@repeat
+            val s = sharpness(bytes)
+            Log.d(TAG, "burst[$i] sharpness=${"%.1f".format(s)} (${bytes.size} bytes)")
+            if (s > bestSharpness) {
+                bestSharpness = s
+                best = bytes
+            }
+            // Space frames so hand motion produces meaningfully different
+            // captures; takePicture latency itself adds another ~150-300 ms.
+            if (i < n - 1) delay(80)
+        }
+        return best
+    }
+
     fun release() {
         detach()
+        lastLifecycleOwner = null
+        lastPreviewView = null
+        lastOnError = null
         executor.shutdown()
     }
 
@@ -194,6 +263,61 @@ class CameraEngine(private val context: Context) {
                 longer /= 2
             }
             return sample
+        }
+
+        /**
+         * Laplacian variance — the canonical no-reference blur metric. Higher
+         * value = sharper image (Laplacian responds to edges; blurry frames
+         * have low edge magnitude variance). We decode at inSampleSize=4 so
+         * the convolution runs on a ~256×192 grayscale grid (≈50k pixels) —
+         * a few ms even on warm-cache hot-path. Returns 0.0 on decode
+         * failure so the caller's max-comparison naturally skips it.
+         */
+        internal fun sharpness(jpeg: ByteArray): Double {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+            val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return 0.0
+            val w = bmp.width
+            val h = bmp.height
+            if (w < 3 || h < 3) {
+                bmp.recycle()
+                return 0.0
+            }
+            val pixels = IntArray(w * h)
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+            bmp.recycle()
+
+            // Approximate luminance: (R + 2G + B) / 4. Cheap, close enough
+            // to the canonical Rec. 709 luma for blur detection.
+            val gray = IntArray(w * h)
+            for (i in pixels.indices) {
+                val p = pixels[i]
+                val r = (p shr 16) and 0xff
+                val g = (p shr 8) and 0xff
+                val b = p and 0xff
+                gray[i] = (r + g + g + b) shr 2
+            }
+
+            // Single-pass Laplacian + Welford's online mean/variance over
+            // the (w-2)*(h-2) interior pixels. Avoids a second loop and
+            // a DoubleArray allocation.
+            var n = 0L
+            var mean = 0.0
+            var m2 = 0.0
+            for (y in 1 until h - 1) {
+                val row = y * w
+                val rowUp = (y - 1) * w
+                val rowDn = (y + 1) * w
+                for (x in 1 until w - 1) {
+                    val l = (4 * gray[row + x]
+                        - gray[rowUp + x] - gray[rowDn + x]
+                        - gray[row + x - 1] - gray[row + x + 1]).toDouble()
+                    n++
+                    val delta = l - mean
+                    mean += delta / n
+                    m2 += delta * (l - mean)
+                }
+            }
+            return if (n > 0) m2 / n else 0.0
         }
     }
 }

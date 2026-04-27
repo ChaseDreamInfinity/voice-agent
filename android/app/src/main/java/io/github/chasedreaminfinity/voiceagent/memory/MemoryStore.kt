@@ -10,9 +10,9 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Three-tier memory orchestrator. Adapted from the Python reference at
- * `Workspace/Agent/agent-starter/memory/manager.py`. Two intentional
- * adaptations for an on-device Gemma host:
+ * Three-tier memory orchestrator. Adapted from a Python `agent-starter`
+ * reference (semantic facts / episodes / working notes), with two
+ * intentional adaptations for an on-device Gemma host:
  *
  * 1. **Extraction is tool-based, not post-turn-LLM-extraction.** Facts /
  *    notes are written via the [io.github.chasedreaminfinity.voiceagent.tools.MemoryTools]
@@ -42,9 +42,21 @@ class MemoryStore internal constructor(rootDir: File) {
     /**
      * Start a new session. Clears working memory (intentional — it's
      * session-scoped) and inserts an [Episode] row with an open `endedAt`.
+     *
+     * **Garbage-collect summary-less rows**: any pre-existing episode
+     * with `summary == null` carries no retrieval value (the
+     * [recentEpisodes] filter already excludes them) and so contributes
+     * nothing but disk noise. Drop them on session start. This catches
+     * two failure modes in one sweep:
+     *  1. Pure orphans (`endedAt == null` too) left behind by app
+     *     crashes, swipe-away from recents, or OS low-memory kills.
+     *  2. Cleanly-ended sessions whose summarization task was
+     *     interrupted (e.g., the IO coroutine launched from
+     *     `clearMessages` didn't finish before app exit).
      */
     suspend fun startSession(): String = mutex.withLock {
         working.clear()
+        episodes.removeAll { it.summary == null }
         val id = UUID.randomUUID().toString()
         episodes.add(Episode(sessionId = id, startedAt = System.currentTimeMillis()))
         store.saveList("episodes", episodes)

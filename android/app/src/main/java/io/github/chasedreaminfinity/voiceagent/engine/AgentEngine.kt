@@ -40,10 +40,10 @@ class AgentEngine(
 
     fun run(
         userInput: String,
-        history: List<Pair<String, String>> = emptyList(),
+        history: List<HistoryTurn> = emptyList(),
     ): Flow<String> = llm.generateStream(
         userInput = userInput,
-        history = history,
+        history = capHistoryImages(history),
         systemInstruction = composeSystemInstruction(),
         tools = toolProviders,
     )
@@ -74,7 +74,7 @@ class AgentEngine(
      */
     fun run(
         audioBytes: ByteArray,
-        history: List<Pair<String, String>> = emptyList(),
+        history: List<HistoryTurn> = emptyList(),
         onTranscript: (String) -> Unit,
     ): Flow<String> = run(audioBytes, imageJpeg = null, history = history, onTranscript = onTranscript)
 
@@ -92,7 +92,7 @@ class AgentEngine(
     fun run(
         audioBytes: ByteArray,
         imageJpeg: ByteArray?,
-        history: List<Pair<String, String>> = emptyList(),
+        history: List<HistoryTurn> = emptyList(),
         onTranscript: (String) -> Unit,
     ): Flow<String> = flow {
         val sb = StringBuilder()
@@ -102,7 +102,7 @@ class AgentEngine(
         val replyFlow = if (imageJpeg != null) llm.generateStream(
             userInput = transcript,
             imageJpeg = imageJpeg,
-            history = history,
+            history = capHistoryImages(history),
             systemInstruction = composeSystemInstruction(),
             tools = toolProviders,
         ) else run(transcript, history)
@@ -130,6 +130,39 @@ class AgentEngine(
     }
 
     companion object {
+        /**
+         * How many prior-turn images survive in history when fed to the LLM.
+         * Currently 0: the SDK appears to enforce an EXACT match between
+         * `EngineConfig.maxNumImages` and the count of `Content.ImageBytes`
+         * in each prompt, so we can't vary image count per turn while the
+         * cap is engine-global. Setting this to 0 strips history images
+         * upstream of the LLM and keeps every turn at "exactly 0 or 1
+         * image" depending on whether the camera was on. Bumping this
+         * requires resolving the SDK's exact-count behaviour first.
+         */
+        internal const val MAX_PRIOR_IMAGES = 0
+
+        /**
+         * Strip older history images so the LLM call respects the
+         * `EngineConfig.maxNumImages` budget. Works on a defensive copy —
+         * never mutates the caller's list. Public so AgentEngineTest can
+         * exercise the cap directly without spinning up a real LlmEngine.
+         */
+        internal fun capHistoryImages(
+            history: List<HistoryTurn>,
+            maxPriorImages: Int = MAX_PRIOR_IMAGES,
+        ): List<HistoryTurn> {
+            if (maxPriorImages <= 0) return history.map { it.copy(image = null) }
+            var remaining = maxPriorImages
+            return history.asReversed().map { turn ->
+                when {
+                    turn.image == null -> turn
+                    remaining > 0 -> { remaining--; turn }
+                    else -> turn.copy(image = null)
+                }
+            }.asReversed()
+        }
+
         private const val BASE_INSTRUCTION =
             "You are a helpful voice assistant. Keep responses concise — they will be spoken aloud. " +
                 "Reply in the same language as the user's most recent message."

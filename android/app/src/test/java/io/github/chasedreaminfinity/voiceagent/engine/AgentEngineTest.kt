@@ -25,7 +25,7 @@ class AgentEngineTest {
         var lastUserInput: String = ""
         var lastAudioBytes: ByteArray? = null
         var lastImageBytes: ByteArray? = null
-        var lastHistory: List<Pair<String, String>> = emptyList()
+        var lastHistory: List<HistoryTurn> = emptyList()
         var lastSystemInstruction: String? = null
         var lastTools: List<ToolProvider> = emptyList()
         // Per-overload captures so two-pass tests can inspect each stage.
@@ -39,7 +39,7 @@ class AgentEngineTest {
 
         override fun generateStream(
             userInput: String,
-            history: List<Pair<String, String>>,
+            history: List<HistoryTurn>,
             systemInstruction: String?,
             tools: List<ToolProvider>,
         ): Flow<String> {
@@ -53,7 +53,7 @@ class AgentEngineTest {
         }
         override fun generateStream(
             audioBytes: ByteArray,
-            history: List<Pair<String, String>>,
+            history: List<HistoryTurn>,
             systemInstruction: String?,
             tools: List<ToolProvider>,
         ): Flow<String> {
@@ -68,7 +68,7 @@ class AgentEngineTest {
         override fun generateStream(
             userInput: String,
             imageJpeg: ByteArray,
-            history: List<Pair<String, String>>,
+            history: List<HistoryTurn>,
             systemInstruction: String?,
             tools: List<ToolProvider>,
         ): Flow<String> {
@@ -99,11 +99,14 @@ class AgentEngineTest {
         val llm = CapturingLlm()
         AgentEngine(llm, EmptyToolSet).run(
             "third user",
-            history = listOf("first user" to "first model", "second user" to "second model"),
+            history = listOf(
+                HistoryTurn("first user", "first model"),
+                HistoryTurn("second user", "second model"),
+            ),
         ).toList()
         assertEquals(2, llm.lastHistory.size)
-        assertEquals("first user" to "first model", llm.lastHistory[0])
-        assertEquals("second user" to "second model", llm.lastHistory[1])
+        assertEquals(HistoryTurn("first user", "first model"), llm.lastHistory[0])
+        assertEquals(HistoryTurn("second user", "second model"), llm.lastHistory[1])
     }
 
     @Test
@@ -211,6 +214,46 @@ class AgentEngineTest {
         assertEquals(1, llm.imageTools.size)
         assertNotNull(llm.imageSystemInstruction)
         assertTrue(llm.imageSystemInstruction!!.contains("voice assistant"))
+    }
+
+    @Test
+    fun `production default strips all history images`() = runTest {
+        // The SDK enforces an exact image count per prompt against
+        // EngineConfig.maxNumImages, so multi-image conversation is parked.
+        // MAX_PRIOR_IMAGES is 0 today, which means capHistoryImages must
+        // null every history image before the LLM call. This test guards
+        // that contract — flipping the constant without verifying SDK
+        // behaviour would re-introduce the INVALID_ARGUMENT crash.
+        val llm = CapturingLlm()
+        val priorImg = ByteArray(8) { (it + 50).toByte() }
+        val currentImg = ByteArray(8) { it.toByte() }
+        AgentEngine(llm, EmptyToolSet).run(
+            audioBytes = ByteArray(4),
+            imageJpeg = currentImg,
+            history = listOf(HistoryTurn("show me", "ok", priorImg)),
+            onTranscript = {},
+        ).toList()
+        assertEquals(1, llm.lastHistory.size)
+        assertNull("history images stripped at production cap=0", llm.lastHistory[0].image)
+    }
+
+    @Test
+    fun `capHistoryImages keeps the N most recent images when N greater than zero`() = runTest {
+        // Tests the cap function's correctness independent of production
+        // default; future SDK rounds may bump MAX_PRIOR_IMAGES > 0 once
+        // multi-image conversation is unblocked. Walks reverse and keeps
+        // exactly maxPriorImages images, oldest first to be evicted.
+        val older = ByteArray(4) { 1 }
+        val newer = ByteArray(4) { 2 }
+        val capped = AgentEngine.capHistoryImages(
+            listOf(
+                HistoryTurn("first", "a", older),
+                HistoryTurn("second", "b", newer),
+            ),
+            maxPriorImages = 1,
+        )
+        assertNull("oldest image should be evicted", capped[0].image)
+        assertArrayEquals("most recent image survives", newer, capped[1].image)
     }
 
     @Test

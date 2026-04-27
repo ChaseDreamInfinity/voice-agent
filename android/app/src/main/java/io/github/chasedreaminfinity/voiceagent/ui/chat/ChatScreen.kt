@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -161,7 +162,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     ),
             ) {
                 Column {
-                    if (state.cameraActive) CameraPreviewBlock(vm)
+                    if (state.cameraActive) CameraPreviewBlock(vm, isFront = state.cameraIsFront)
                     ChatInput(state, vm)
                 }
             }
@@ -629,7 +630,7 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun CameraPreviewBlock(vm: ChatViewModel) {
+private fun CameraPreviewBlock(vm: ChatViewModel, isFront: Boolean) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember {
@@ -654,6 +655,27 @@ private fun CameraPreviewBlock(vm: ChatViewModel) {
             factory = { previewView },
             modifier = Modifier.fillMaxSize(),
         )
+        // Flip-camera button overlaid on the preview's top-right. Stays inside
+        // the preview rectangle so it doesn't compete with the input bar's
+        // existing controls. Tinted by the active camera so the user can tell
+        // at a glance which way they're pointing.
+        FilledIconButton(
+            onClick = vm::flipCamera,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .size(36.dp),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+        ) {
+            Icon(
+                Icons.Outlined.Cameraswitch,
+                contentDescription = if (isFront) "Switch to back camera" else "Switch to front camera",
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 

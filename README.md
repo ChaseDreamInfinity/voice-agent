@@ -51,7 +51,7 @@ cd android
 ~/.gradle/wrapper/dists/gradle-8.13-bin/*/gradle-8.13/bin/gradle testDebugUnitTest
 ```
 
-57 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), TTS sentence-splitting (including CJK), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
+61 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), TTS sentence-splitting (including CJK), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
 
 ## Architecture
 
