@@ -2,7 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Camera is optional — the voice-conversation mode has an opt-in vision
+         channel, but the app installs and runs fine on camera-less devices
+         (the toggle just won't appear). -->
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- Package visibility (Android 11+): allow startActivity for navigation/maps URIs.
          Without these, navigateTo's Intent.ACTION_VIEW on geo:/google.navigation: schemes

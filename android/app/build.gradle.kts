@@ -92,12 +92,19 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.viewmodel)
     implementation(libs.lifecycle.runtime)
+    implementation(libs.lifecycle.runtime.compose)
 
     // VAD — Silero variant only; YAMNet sub-artifact pulls in TFLite (libtask_audio_jni.so) which is not 16 KB-aligned
     implementation(libs.android.vad.silero)
 
     // ML Kit Language ID — bundled on-device model (~3 MB), no Play Services dependency
     implementation(libs.mlkit.language.id)
+
+    // CameraX — used by voice-conversation mode's optional vision channel
+    // (see voice/CameraEngine.kt). camera-core is pulled transitively.
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     // Serialization & coroutines
     implementation(libs.kotlinx.serialization)

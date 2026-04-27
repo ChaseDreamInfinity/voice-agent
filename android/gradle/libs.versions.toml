@@ -10,6 +10,7 @@ coroutines = "1.9.0"
 lifecycle = "2.8.7"
 activity-compose = "1.9.3"
 mlkit-language-id = "17.0.6"
+camerax = "1.5.0"
 
 [libraries]
 litertlm-android      = { module = "com.google.ai.edge.litertlm:litertlm-android",          version.ref = "litertlm" }
@@ -24,9 +25,14 @@ compose-icons         = { group = "androidx.compose.material", name = "material-
 activity-compose      = { module = "androidx.activity:activity-compose",                     version.ref = "activity-compose" }
 lifecycle-viewmodel   = { module = "androidx.lifecycle:lifecycle-viewmodel-compose",         version.ref = "lifecycle" }
 lifecycle-runtime     = { module = "androidx.lifecycle:lifecycle-runtime-ktx",               version.ref = "lifecycle" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose",        version.ref = "lifecycle" }
 
 android-vad-silero    = { module = "com.github.gkonovalov.android-vad:silero",              version.ref = "android-vad" }
 mlkit-language-id     = { module = "com.google.mlkit:language-id",                          version.ref = "mlkit-language-id" }
+
+androidx-camera-camera2   = { module = "androidx.camera:camera-camera2",   version.ref = "camerax" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view      = { module = "androidx.camera:camera-view",      version.ref = "camerax" }
 
 kotlinx-serialization = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json",      version.ref = "kotlinx-serialization" }
 kotlinx-coroutines    = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android",      version.ref = "coroutines" }

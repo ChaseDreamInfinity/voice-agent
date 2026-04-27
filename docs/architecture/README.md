@@ -6,7 +6,7 @@ Hand-crafted SVGs in the app's Nordic palette. Open in any browser, in VS Code's
 
 [`01-data-flow.svg`](01-data-flow.svg)
 
-A single voice turn from mic press to streaming response in the UI bubble. Five stages: User → SpeechEngine → AgentEngine → LlmEngine → ChatScreen. Happy path only — no tool calls. (Push-to-talk shape; voice-conversation mode adds a `TtsEngine` fan-out off the streamed tokens and an `onDone` re-arm of `SpeechEngine` that this diagram doesn't depict.)
+A single voice-conversation turn from utterance to streaming reply. Five stages: User → AudioCapture+VAD (+ optional CameraEngine) → AgentEngine (two-pass) → LlmEngine → ChatScreen + TtsEngine. Happy path only — no tool calls. The camera card is opt-in: with it on, pass 2 carries `Content.ImageBytes + Content.Text`; without it, pass 2 is text-only. (Push-to-talk text mode swaps `SpeechEngine` in for the capture stage and skips TTS — not depicted to keep the diagram focused.)
 
 ![data flow](01-data-flow.svg)
 
@@ -14,7 +14,7 @@ A single voice turn from mic press to streaming response in the UI bubble. Five 
 
 [`02-tool-call-loop.svg`](02-tool-call-loop.svg)
 
-What happens when the model decides to call a tool mid-stream: the LiteRT-LM SDK detects the tool call inside the `Message` it streams back, reflects on the `@Tool`-annotated method matching the call's name, invokes it, and feeds the return value as a `Content.ToolResponse` for the model to continue from. AgentEngine and LlmEngine don't see the wire format — `automaticToolCalling = true` on `ConversationConfig` keeps the loop entirely inside the SDK. The loop arrow back to `LlmEngine` is the whole point.
+What happens when the model decides to call a tool mid-stream: the LiteRT-LM SDK detects the tool call inside the `Message` it streams back, reflects on the `@Tool`-annotated method matching the call's name, invokes it, and feeds the return value as a `Content.ToolResponse` for the model to continue from. AgentEngine and LlmEngine don't see the wire format — `automaticToolCalling = true` on `ConversationConfig` keeps the loop entirely inside the SDK. The loop arrow back to `LlmEngine` is the whole point. This loop is input-modality-agnostic: text, audio, and image+text turns all funnel through the same `LlmEngine.generateStream` and SDK detection pill.
 
 ![tool-call loop](02-tool-call-loop.svg)
 

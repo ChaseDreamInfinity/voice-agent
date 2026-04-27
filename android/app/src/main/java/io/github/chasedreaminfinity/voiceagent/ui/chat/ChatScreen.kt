@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.*
@@ -32,6 +33,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.camera.view.PreviewView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -39,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.chasedreaminfinity.voiceagent.VoiceAgentApp
 import io.github.chasedreaminfinity.voiceagent.engine.ModelProfile
@@ -145,6 +149,10 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     // so it measures the OUTER node (bar + nav-bar / IME insets). If
                     // it came after, it would only see the bar's intrinsic content
                     // size and the LazyColumn would under-pad.
+                    //
+                    // Camera preview (when active) is part of this region too —
+                    // putting it inside the measured node makes the LazyColumn's
+                    // bottomReserve grow automatically so messages aren't clipped.
                     .onSizeChanged { size ->
                         inputRegionHeight = with(density) { size.height.toDp() }
                     }
@@ -152,7 +160,10 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                         WindowInsets.ime.union(WindowInsets.navigationBars)
                     ),
             ) {
-                ChatInput(state, vm)
+                Column {
+                    if (state.cameraActive) CameraPreviewBlock(vm)
+                    ChatInput(state, vm)
+                }
             }
         }
     }
@@ -561,6 +572,27 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                 }
                 Spacer(Modifier.width(8.dp))
                 if (voiceMode) {
+                    // Camera toggle is voice-mode-only: vision answers a
+                    // spoken question about the view, so it's meaningless
+                    // outside the audio path.
+                    FilledIconButton(
+                        onClick = vm::toggleCamera,
+                        modifier = Modifier.size(40.dp),
+                        colors = if (state.cameraActive) IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ) else IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            Icons.Outlined.PhotoCamera,
+                            contentDescription = if (state.cameraActive) "Turn off camera"
+                            else "Turn on camera",
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     FilledIconButton(
                         onClick = vm::exitVoiceMode,
                         modifier = Modifier.size(40.dp),
@@ -587,6 +619,41 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                     }
                 }
             }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vision channel preview — shown above the input bar inside the measured
+// input region, so the LazyColumn's bottomReserve grows automatically and
+// messages are never clipped behind the preview.
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun CameraPreviewBlock(vm: ChatViewModel) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+    DisposableEffect(Unit) {
+        vm.cameraEngine().attach(lifecycleOwner, previewView) { msg -> vm.onCameraError(msg) }
+        // Use the null-safe variant so a config-change race that cleared the
+        // ViewModel before onDispose runs doesn't lazily construct a fresh
+        // CameraEngine just to call detach() on it.
+        onDispose { vm.detachCameraIfBound() }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(220.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        AndroidView(
+            factory = { previewView },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

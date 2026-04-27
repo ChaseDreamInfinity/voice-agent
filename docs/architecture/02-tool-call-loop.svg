@@ -170,7 +170,7 @@
   <text x="70" y="784" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="500"
         fill="#6E6A62">Tool-call wire format lives in the <tspan font-family="ui-monospace, monospace" fill="#1F1D1A">.litertlm</tspan> weights and is applied by the LiteRT-LM SDK internally.</text>
   <text x="70" y="802" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="400"
-        fill="#9A9285">Tools register through <tspan font-family="ui-monospace, monospace" fill="#6E6A62">tool(toolSet)</tspan> in <tspan font-family="ui-monospace, monospace" fill="#6E6A62">ConversationConfig.tools</tspan>; <tspan font-family="ui-monospace, monospace" fill="#6E6A62">automaticToolCalling = true</tspan> dispatches them via reflection.</text>
+        fill="#9A9285">Tools register through <tspan font-family="ui-monospace, monospace" fill="#6E6A62">tool(toolSet)</tspan> in <tspan font-family="ui-monospace, monospace" fill="#6E6A62">ConversationConfig.tools</tspan>; <tspan font-family="ui-monospace, monospace" fill="#6E6A62">automaticToolCalling = true</tspan> dispatches them via reflection · modality-agnostic (text · audio · image+text).</text>
   <text x="1330" y="784" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="500"
         letter-spacing="1.5" fill="#B07A65" text-anchor="end">VOICE AGENT</text>
 </svg>

@@ -46,10 +46,21 @@ open class LlmEngine(
         // sidesteps the trunk-vs-encoder GPU-memory-share question. Setting this
         // explicitly is required — leaving it at the SDK default crashes the
         // engine worker with SIGSEGV at audio prefill (null deref in liblitertlm_jni).
+        //
+        // visionBackend = CPU + maxNumImages = 1: the vision encoder
+        // (MobileNetV5-class for Gemma 4) has the same explicit-backend
+        // requirement as audio; sending an Image content with the SDK
+        // default backend SIGSEGVs at vision prefill in liblitertlm_jni
+        // (Thread-17, null deref). maxNumImages must be set so the SDK
+        // pre-allocates the image-tensor slot — we only ever send one
+        // frame per turn, so 1 is enough.
         engine = Engine(
             EngineConfig(modelPath = modelPath, backend = Backend.GPU(),
+                visionBackend = Backend.CPU(),
                 audioBackend = Backend.CPU(),
-                maxNumTokens = model.maxTokens, cacheDir = null)
+                maxNumTokens = model.maxTokens,
+                maxNumImages = 1,
+                cacheDir = null)
         ).also { it.initialize() }
     }
 
@@ -95,6 +106,30 @@ open class LlmEngine(
         val wav = pcm16ToWav(audioBytes, sampleRate = 16000, channels = 1)
         return conv.sendMessageAsync(Contents.of(Content.AudioBytes(wav)))
             .map { it.visibleText() }
+    }
+
+    /**
+     * Image+text overload used by voice-conversation mode's vision channel.
+     * [imageJpeg] is a self-describing JPEG (orientation already corrected
+     * upstream — the SDK's `Content.ImageBytes` carries no rotation field);
+     * [userInput] is the text question the model should answer about the
+     * image. Tool dispatch + history work the same as the text-only path.
+     *
+     * Both contents are passed in a single `sendMessageAsync` so Gemma sees
+     * the image alongside the prompt in one prefill — no two-step "show then
+     * ask" handshake.
+     */
+    open fun generateStream(
+        userInput: String,
+        imageJpeg: ByteArray,
+        history: List<Pair<String, String>> = emptyList(),
+        systemInstruction: String? = null,
+        tools: List<ToolProvider> = emptyList(),
+    ): Flow<String> {
+        val conv = newConversation(history, systemInstruction, tools)
+        return conv.sendMessageAsync(
+            Contents.of(Content.ImageBytes(imageJpeg), Content.Text(userInput))
+        ).map { it.visibleText() }
     }
 
     companion object {

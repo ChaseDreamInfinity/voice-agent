@@ -12,8 +12,11 @@ import io.github.chasedreaminfinity.voiceagent.ui.theme.VoiceAgentTheme
 
 class MainActivity : ComponentActivity() {
 
-    private val micPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    // CAMERA is requested alongside RECORD_AUDIO so the user grants both up
+    // front; either denial degrades the corresponding feature gracefully
+    // (re-checked at the use sites in AudioCaptureEngine + CameraEngine).
+    private val perms = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
     ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,7 +29,10 @@ class MainActivity : ComponentActivity() {
                 darkScrim = Color.TRANSPARENT,
             ),
         )
-        micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+        perms.launch(arrayOf(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.CAMERA,
+        ))
         setContent {
             VoiceAgentTheme { ChatScreen() }
         }

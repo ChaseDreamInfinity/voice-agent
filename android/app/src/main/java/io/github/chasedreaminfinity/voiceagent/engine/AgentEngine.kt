@@ -76,12 +76,37 @@ class AgentEngine(
         audioBytes: ByteArray,
         history: List<Pair<String, String>> = emptyList(),
         onTranscript: (String) -> Unit,
+    ): Flow<String> = run(audioBytes, imageJpeg = null, history = history, onTranscript = onTranscript)
+
+    /**
+     * Audio + optional vision variant. Same two-pass design as the audio-only
+     * overload, but pass 2 swaps in [LlmEngine.generateStream]'s image+text
+     * overload when [imageJpeg] is non-null.
+     *
+     * Pass 1 (transcribe) deliberately omits the image: the transcript should
+     * be a faithful record of what the user *said*, independent of what's in
+     * the frame. Including the image here would risk Gemma describing the
+     * image instead of transcribing speech, and would slow the transcribe
+     * pass by a vision-encoder prefill we don't need.
+     */
+    fun run(
+        audioBytes: ByteArray,
+        imageJpeg: ByteArray?,
+        history: List<Pair<String, String>> = emptyList(),
+        onTranscript: (String) -> Unit,
     ): Flow<String> = flow {
         val sb = StringBuilder()
         transcribe(audioBytes).collect { sb.append(it) }
         val transcript = sb.toString().trim().ifEmpty { "[unintelligible audio]" }
         onTranscript(transcript)
-        run(transcript, history).collect { emit(it) }
+        val replyFlow = if (imageJpeg != null) llm.generateStream(
+            userInput = transcript,
+            imageJpeg = imageJpeg,
+            history = history,
+            systemInstruction = composeSystemInstruction(),
+            tools = toolProviders,
+        ) else run(transcript, history)
+        replyFlow.collect { emit(it) }
     }
 
     /**

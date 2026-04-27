@@ -17,6 +17,7 @@ import io.github.chasedreaminfinity.voiceagent.memory.EpisodeSummarizer
 import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import io.github.chasedreaminfinity.voiceagent.model.Message
 import io.github.chasedreaminfinity.voiceagent.voice.AudioCaptureEngine
+import io.github.chasedreaminfinity.voiceagent.voice.CameraEngine
 import io.github.chasedreaminfinity.voiceagent.voice.LanguageDetector
 import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
 import io.github.chasedreaminfinity.voiceagent.voice.TtsEngine
@@ -42,6 +43,7 @@ data class ChatUiState(
     val partialTranscript: String = "",
     val voiceModeActive: Boolean = false,
     val voicePhase: VoicePhase = VoicePhase.IDLE,
+    val cameraActive: Boolean = false,
     val activeModel: ModelProfile = Models.current,
     val availableModels: List<ModelProfile> = Models.all,
 )
@@ -92,6 +94,13 @@ class ChatViewModel(
     // toggle voice mode.
     private var audioCapture: AudioCaptureEngine? = null
     private var audioCaptureReady = false
+
+    // Vision channel: lazy-created on first cameraActive=true. Lifecycle is
+    // bound from ChatScreen via [CameraEngine.attach]; this field just holds
+    // the singleton so the screen and ViewModel see the same instance.
+    // @Volatile because cameraEngine() is called on Main (DisposableEffect)
+    // and captureJpeg() runs on Dispatchers.IO inside sendAudioMessage.
+    @Volatile private var cameraEngineInstance: CameraEngine? = null
 
     private var tts: TtsEngine? = null
     private var ttsReady = false
@@ -340,14 +349,52 @@ class ChatViewModel(
         tts?.stop()
         audioCapture?.stop()
         speech.stopListening()
+        // Detach (but don't release) the camera so the user can re-enter
+        // voice mode without paying provider-init cost again. release() is
+        // deferred to onCleared.
+        cameraEngineInstance?.detach()
         _state.update {
             it.copy(
                 voiceModeActive = false,
                 voicePhase = VoicePhase.IDLE,
                 isRecording = false,
                 partialTranscript = "",
+                cameraActive = false,
             )
         }
+    }
+
+    /**
+     * Toggle the camera on/off. Only meaningful while voice-conversation mode
+     * is active; the UI hides the toggle otherwise. Bind/unbind lifecycle is
+     * driven from ChatScreen via [CameraEngine.attach] / [CameraEngine.detach]
+     * in a DisposableEffect keyed on [ChatUiState.cameraActive].
+     */
+    fun toggleCamera() {
+        if (!_state.value.voiceModeActive) return
+        _state.update { it.copy(cameraActive = !it.cameraActive) }
+    }
+
+    /**
+     * Lazily construct the singleton CameraEngine. The Composable layer holds
+     * the lifecycle and PreviewView, so this just hands them an instance.
+     */
+    fun cameraEngine(): CameraEngine =
+        cameraEngineInstance ?: CameraEngine(getApplication()).also { cameraEngineInstance = it }
+
+    /**
+     * Null-safe detach for the Composable's `onDispose` path. Calling
+     * [cameraEngine] from inside `onDispose` would lazily construct a new
+     * dangling [CameraEngine] if the ViewModel had already been cleared
+     * (config-change race) — this variant just no-ops in that case.
+     */
+    fun detachCameraIfBound() {
+        cameraEngineInstance?.detach()
+    }
+
+    fun onCameraError(message: String) {
+        Log.w(TAG, "Camera error: $message")
+        _state.update { it.copy(cameraActive = false, error = "Camera error: $message") }
     }
 
     private fun onSpeakingFinished() {
@@ -420,6 +467,11 @@ class ChatViewModel(
 
         val capturedTranscript = AtomicReference<String?>(null)
         val streamStartMs = System.currentTimeMillis()
+        // Snapshot cameraActive once at endpoint. Holding off the capture
+        // until inside the IO coroutine keeps the call site declarative; if
+        // the user toggles the camera off mid-turn the captured frame is
+        // still relevant to the question they just asked.
+        val cameraOn = _state.value.cameraActive
 
         viewModelScope.launch {
             val visibleSb = StringBuilder()
@@ -427,7 +479,9 @@ class ChatViewModel(
             var ttsUnlocked = false
             try {
                 withContext(Dispatchers.IO) {
-                    agent.run(audioBytes, history.toList()) { transcript ->
+                    val image = if (cameraOn) cameraEngineInstance?.captureJpeg() else null
+                    if (cameraOn) Log.d(TAG, "vision: captured ${image?.size ?: 0} jpeg bytes")
+                    agent.run(audioBytes, image, history.toList()) { transcript ->
                         Log.d(TAG, "transcript: '${transcript.take(80)}'")
                         capturedTranscript.set(transcript)
                         // Tool callbacks fire on a worker thread.
@@ -578,6 +632,7 @@ class ChatViewModel(
         tts?.shutdown()
         speech.destroy()
         audioCapture?.release()
+        cameraEngineInstance?.release()
         llm.close()
     }
 }

@@ -20,9 +20,11 @@ class AgentEngineTest {
     private class CapturingLlm(
         private val audioResponse: String = "transcript-output",
         private val textResponse: String = "reply-output",
+        private val imageResponse: String = "image-reply-output",
     ) : LlmEngine(null) {
         var lastUserInput: String = ""
         var lastAudioBytes: ByteArray? = null
+        var lastImageBytes: ByteArray? = null
         var lastHistory: List<Pair<String, String>> = emptyList()
         var lastSystemInstruction: String? = null
         var lastTools: List<ToolProvider> = emptyList()
@@ -31,6 +33,9 @@ class AgentEngineTest {
         var audioTools: List<ToolProvider> = emptyList()
         var textSystemInstruction: String? = null
         var textTools: List<ToolProvider> = emptyList()
+        var imageUserInput: String? = null
+        var imageSystemInstruction: String? = null
+        var imageTools: List<ToolProvider> = emptyList()
 
         override fun generateStream(
             userInput: String,
@@ -59,6 +64,23 @@ class AgentEngineTest {
             audioSystemInstruction = systemInstruction
             audioTools = tools
             return flowOf(audioResponse)
+        }
+        override fun generateStream(
+            userInput: String,
+            imageJpeg: ByteArray,
+            history: List<Pair<String, String>>,
+            systemInstruction: String?,
+            tools: List<ToolProvider>,
+        ): Flow<String> {
+            lastUserInput = userInput
+            lastImageBytes = imageJpeg
+            lastHistory = history
+            lastSystemInstruction = systemInstruction
+            lastTools = tools
+            imageUserInput = userInput
+            imageSystemInstruction = systemInstruction
+            imageTools = tools
+            return flowOf(imageResponse)
         }
     }
 
@@ -141,6 +163,54 @@ class AgentEngineTest {
         // transcribe-only directive that pass-1 of the audio path uses.
         // Match the actual TRANSCRIBE_INSTRUCTION prefix, not a paraphrase.
         assertFalse(llm.lastSystemInstruction!!.contains("Transcribe the user's spoken audio"))
+    }
+
+    @Test
+    fun `audio+image overload routes pass 2 through image generateStream`() = runTest {
+        val llm = CapturingLlm(
+            audioResponse = "what is this",
+            imageResponse = "a coffee mug",
+        )
+        val pcm = ByteArray(8) { it.toByte() }
+        val jpeg = ByteArray(16) { (it + 100).toByte() }
+        var captured: String? = null
+        val tokens = AgentEngine(llm, EmptyToolSet)
+            .run(pcm, imageJpeg = jpeg, history = emptyList(), onTranscript = { captured = it })
+            .toList()
+
+        // Pass 1 still audio-only; image is OMITTED from transcribe.
+        assertArrayEquals(pcm, llm.lastAudioBytes)
+        assertEquals("what is this", captured)
+        // Pass 2 went through the image overload with transcript as text.
+        assertArrayEquals(jpeg, llm.lastImageBytes)
+        assertEquals("what is this", llm.imageUserInput)
+        // Visible flow emits pass 2's image-aware reply.
+        assertEquals(listOf("a coffee mug"), tokens)
+    }
+
+    @Test
+    fun `audio+null image falls through to text-only pass 2`() = runTest {
+        val llm = CapturingLlm(audioResponse = "hi", textResponse = "hello")
+        val pcm = ByteArray(4)
+        AgentEngine(llm, EmptyToolSet)
+            .run(pcm, imageJpeg = null, history = emptyList(), onTranscript = {})
+            .toList()
+        // Image overload was NOT invoked; pass 2 went through the text path.
+        assertNull(llm.lastImageBytes)
+        assertEquals("hi", llm.lastUserInput)
+    }
+
+    @Test
+    fun `audio+image pass 2 carries persistent tools and full system instruction`() = runTest {
+        val llm = CapturingLlm()
+        AgentEngine(llm, EmptyToolSet).run(
+            ByteArray(4), imageJpeg = ByteArray(2), history = emptyList(), onTranscript = {},
+        ).toList()
+        // Pass 2's image overload should see tools + base system instruction
+        // (mirror of the text-pass-2 contract for the no-image path).
+        assertEquals(1, llm.imageTools.size)
+        assertNotNull(llm.imageSystemInstruction)
+        assertTrue(llm.imageSystemInstruction!!.contains("voice assistant"))
     }
 
     @Test

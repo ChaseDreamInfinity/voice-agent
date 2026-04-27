@@ -1,8 +1,8 @@
 # Voice Agent
 
-On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying model is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
+On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying model is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
-> **Status:** early. Push-to-talk, text chat, and a half-duplex hands-free voice-conversation mode (on-device transcription + TTS replies + auto-cycling mic) work end-to-end on a Snapdragon 8 Elite. Full-duplex (barge-in / AEC) is deferred. iOS port is deferred.
+> **Status:** early. Push-to-talk, text chat, and a half-duplex hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies + auto-cycling mic) work end-to-end on a Snapdragon 8 Elite. Full-duplex (barge-in / AEC) is deferred. iOS port is deferred.
 
 ## Hardware requirements
 
@@ -51,7 +51,7 @@ cd android
 ~/.gradle/wrapper/dists/gradle-8.13-bin/*/gradle-8.13/bin/gradle testDebugUnitTest
 ```
 
-54 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring, WAV header construction (LlmEngineTest), TTS sentence-splitting (including CJK), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
+57 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), TTS sentence-splitting (including CJK), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
 
 ## Architecture
 
