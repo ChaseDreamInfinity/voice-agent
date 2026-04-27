@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -76,6 +77,9 @@ class ChatViewModel(
         // transcript callback fires, whichever first) so the user-side bubble
         // has a chance to update before the assistant starts speaking back.
         private const val TTS_GATE_MS = 500L
+        // Wait this long after TTS reports done before reopening the mic.
+        // Bounded settling window for room reverb / speaker tail buffer.
+        private const val POST_TTS_SETTLING_MS = 300L
         private const val TAG = "ChatViewModel"
     }
 
@@ -306,7 +310,7 @@ class ChatViewModel(
                     }
                     tts?.speak(if (tail.isEmpty()) " " else tail, isLast = true)
                     if (_state.value.voicePhase == VoicePhase.THINKING) {
-                        _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
+                        enterSpeaking()
                     }
                 }
             } catch (e: Exception) {
@@ -429,12 +433,39 @@ class ChatViewModel(
 
     private fun onSpeakingFinished() {
         if (!_state.value.voiceModeActive) return
-        // Capture is continuous now (re-armed inside the Final event
-        // handler), so we just flip the phase. No start() call needed —
-        // calling it would be a no-op anyway since the capture loop is
-        // already running, but leaving it out keeps the state machine
-        // honest about who owns the mic lifecycle.
         _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
+        // Re-arm the mic AFTER a settling window so the room echo from
+        // the just-played TTS has time to fade. Without the delay, the
+        // Silero VAD picks up residual reverb (or the speaker's tail
+        // buffer) as user speech and fires a turn with garbage audio
+        // — visible in the chat as a cascade of "[unintelligible audio]"
+        // bubbles. Half-duplex during SPEAKING (capture is stopped via
+        // [enterSpeaking], see below) is the cleanest fallback while
+        // the platform AEC isn't pairing TTS playback with the mic
+        // capture path on this Samsung+Snapdragon combo.
+        viewModelScope.launch {
+            delay(POST_TTS_SETTLING_MS)
+            if (_state.value.voiceModeActive && _state.value.voicePhase == VoicePhase.LISTENING) {
+                audioCapture?.start()
+            }
+        }
+    }
+
+    /**
+     * Transition to SPEAKING and stop the mic. The platform AEC isn't
+     * cancelling TTS reliably (Samsung TTS + Snapdragon HAL combo),
+     * so we go half-duplex: pause capture while the assistant plays
+     * its reply, restart with a settling window in [onSpeakingFinished].
+     * User can no longer barge in mid-TTS — they wait for the assistant
+     * to finish (responses are kept short by the voice-mode system
+     * instruction). THINKING-phase barge-in is unaffected; the mic is
+     * still open before TTS starts, so a real interrupt is detectable.
+     */
+    private fun enterSpeaking() {
+        if (_state.value.voicePhase != VoicePhase.SPEAKING) {
+            audioCapture?.stop()
+        }
+        _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
     }
 
     /**
@@ -496,7 +527,11 @@ class ChatViewModel(
      */
     private fun handleSpeechStart() {
         val phase = _state.value.voicePhase
-        if (phase != VoicePhase.THINKING && phase != VoicePhase.SPEAKING) return
+        // Only THINKING is a valid barge-in window. During SPEAKING the
+        // mic is stopped (see [enterSpeaking]) so this rarely fires —
+        // and if it does, treat it as residual echo from the prior
+        // turn's TTS and ignore it.
+        if (phase != VoicePhase.THINKING) return
         Log.d(TAG, "Barge-in detected during $phase")
         tts?.stop()                  // sets suppressOnDone, halts speech
         // Abort the SDK's native sendMessageAsync FIRST. Without this, the
@@ -620,7 +655,7 @@ class ChatViewModel(
                                             tts?.setLanguageTag(tag)
                                             currentLanguage = tag
                                         }
-                                        _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
+                                        enterSpeaking()
                                     }
                                     sentences.forEach { tts?.speak(it, isLast = false) }
                                 }
@@ -663,7 +698,7 @@ class ChatViewModel(
                     }
                     tts?.speak(if (tail.isEmpty()) " " else tail, isLast = true)
                     if (_state.value.voicePhase == VoicePhase.THINKING) {
-                        _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
+                        enterSpeaking()
                     }
                 }
             } catch (e: CancellationException) {

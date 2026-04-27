@@ -41,12 +41,19 @@ class AgentEngine(
     fun run(
         userInput: String,
         history: List<HistoryTurn> = emptyList(),
-    ): Flow<String> = llm.generateStream(
-        userInput = userInput,
-        history = capHistoryImages(history),
-        systemInstruction = composeSystemInstruction(),
-        tools = toolProviders,
-    )
+    ): Flow<String> = flow {
+        // Build the system instruction inside the flow builder so the
+        // suspend `memory.buildContext(query)` is in scope. Pass the
+        // user's text as the query so semantic-retrieval surfaces the
+        // facts most relevant to *this* turn.
+        val sysInstr = composeSystemInstruction(query = userInput)
+        llm.generateStream(
+            userInput = userInput,
+            history = capHistoryImages(history),
+            systemInstruction = sysInstr,
+            tools = toolProviders,
+        ).collect { emit(it) }
+    }
 
     /**
      * Audio-input variant. **Two-pass design**:
@@ -103,7 +110,7 @@ class AgentEngine(
             userInput = transcript,
             imageJpeg = imageJpeg,
             history = capHistoryImages(history),
-            systemInstruction = composeSystemInstruction(),
+            systemInstruction = composeSystemInstruction(query = transcript),
             tools = toolProviders,
         ) else run(transcript, history)
         replyFlow.collect { emit(it) }
@@ -123,8 +130,14 @@ class AgentEngine(
         tools = emptyList(),
     )
 
-    private fun composeSystemInstruction(): String {
-        val context = memory?.buildContext()
+    /**
+     * Compose the per-turn system instruction. [query] is the user's
+     * current message text; passing it through to `memory.buildContext`
+     * lets semantic retrieval surface the topically-relevant facts /
+     * episodes for *this* turn rather than dumping everything.
+     */
+    private suspend fun composeSystemInstruction(query: String? = null): String {
+        val context = memory?.buildContext(query)
         val guidance = if (memory != null) MEMORY_GUIDANCE else null
         return listOfNotNull(BASE_INSTRUCTION, guidance, context).joinToString("\n")
     }

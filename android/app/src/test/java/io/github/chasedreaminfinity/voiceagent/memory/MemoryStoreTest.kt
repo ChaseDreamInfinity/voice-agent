@@ -19,7 +19,8 @@ class MemoryStoreTest {
     private fun freshStore(
         factDao: FakeFactDao = FakeFactDao(),
         episodeDao: FakeEpisodeDao = FakeEpisodeDao(),
-    ) = MemoryStore(factDao = factDao, episodeDao = episodeDao)
+        encoder: io.github.chasedreaminfinity.voiceagent.memory.embeddings.Encoder? = null,
+    ) = MemoryStore(factDao = factDao, episodeDao = episodeDao, encoder = encoder)
 
     @Test fun `upsertFact persists across instances`() = runTest {
         val factDao = FakeFactDao()
@@ -118,7 +119,7 @@ class MemoryStoreTest {
         assertEquals("The user said hi.", s.recentEpisodes()[0].summary)
     }
 
-    @Test fun `buildContext returns null when nothing stored`() {
+    @Test fun `buildContext returns null when nothing stored`() = runTest {
         val s = freshStore()
         assertNull(s.buildContext())
     }
@@ -160,5 +161,54 @@ class MemoryStoreTest {
         val ctx = s.buildContext()!!
         assertTrue(ctx.contains("[Current session notes]"))
         assertTrue(ctx.contains("mood: in a hurry"))
+    }
+
+    // -------- semantic retrieval --------
+
+    @Test fun `recallFacts returns most relevant first`() = runTest {
+        val s = freshStore(encoder = FakeEncoder())
+        s.upsertFact("employer", "Globex", FactCategory.DEMOGRAPHICS)
+        s.upsertFact("favorite_food", "Thai curry", FactCategory.PREFERENCES)
+        s.upsertFact("nickname", "Ali")
+
+        val hits = s.recallFacts("where do I work employer", k = 2)
+        assertTrue(
+            "employer should top the list (shares tokens with the query)",
+            hits.firstOrNull()?.key == "employer",
+        )
+    }
+
+    @Test fun `recallFacts is empty without an encoder`() = runTest {
+        val s = freshStore()  // encoder = null
+        s.upsertFact("employer", "Globex", FactCategory.DEMOGRAPHICS)
+        assertEquals(emptyList<SemanticFact>(), s.recallFacts("employer", k = 3))
+    }
+
+    @Test fun `buildContext with query filters to top-k facts`() = runTest {
+        val s = freshStore(encoder = FakeEncoder())
+        repeat(20) { i -> s.upsertFact("topic_$i", "value $i") }
+
+        val ctx = s.buildContext(query = "topic_3")!!
+        // K_FACTS = 8 hardcap; query carries one strong signal so we
+        // expect at most 8 facts in the rendered block.
+        val factLines = ctx.lines().count { it.trimStart().startsWith("topic_") }
+        assertTrue("rendered $factLines facts; expected <= 8 (K_FACTS)", factLines <= 8)
+    }
+
+    @Test fun `buildContext without query falls back to dump-all even with encoder`() = runTest {
+        val s = freshStore(encoder = FakeEncoder())
+        repeat(12) { i -> s.upsertFact("topic_$i", "value $i") }
+        val ctx = s.buildContext(query = null)!!
+        val factLines = ctx.lines().count { it.trimStart().startsWith("topic_") }
+        assertEquals("query=null should dump all 12", 12, factLines)
+    }
+
+    @Test fun `buildContext renders age and confidence suffix on each fact line`() = runTest {
+        val s = freshStore()
+        s.upsertFact("name", "Alice", FactCategory.DEMOGRAPHICS, confidence = 1.0)
+        val ctx = s.buildContext()!!
+        // ◆◆◆ glyph is reserved for confidence ≥ 0.9.
+        assertTrue("expected high-confidence glyph", ctx.contains("◆◆◆"))
+        assertTrue("expected today age tag", ctx.contains("today"))
     }
 }

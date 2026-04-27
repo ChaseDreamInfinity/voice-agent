@@ -1,6 +1,7 @@
 package io.github.chasedreaminfinity.voiceagent.voice
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -37,6 +38,24 @@ class TtsEngine(private val context: Context) {
                 // user's likely language. ChatViewModel calls setLanguage()
                 // per turn after running ML Kit LID on the model's reply.
                 tts?.language = Locale.getDefault()
+                // Route TTS through the voice-communication audio stream so
+                // the platform's hardware AEC (engaged by AudioRecord's
+                // VOICE_COMMUNICATION source) actually sees the playback as
+                // its far-end reference signal. With the default media-stream
+                // routing, the AEC is attached but inert — TTS leaks back
+                // through the mic and triggers false barge-in (verified on
+                // S26+: every "Barge-in detected during SPEAKING" log line
+                // followed by an [unintelligible audio] transcript was the
+                // assistant hearing itself). USAGE_VOICE_COMMUNICATION is
+                // the only USAGE the Snapdragon HAL treats as the AEC
+                // far-end; USAGE_ASSISTANT is semantically correct but the
+                // HAL doesn't pair it with the AEC reference path.
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) = Unit
                     override fun onDone(utteranceId: String?) = completeIfLast(utteranceId)

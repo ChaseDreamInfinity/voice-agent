@@ -1,9 +1,11 @@
 package io.github.chasedreaminfinity.voiceagent.tools
 
 import io.github.chasedreaminfinity.voiceagent.memory.FactCategory
+import io.github.chasedreaminfinity.voiceagent.memory.FakeEncoder
 import io.github.chasedreaminfinity.voiceagent.memory.FakeEpisodeDao
 import io.github.chasedreaminfinity.voiceagent.memory.FakeFactDao
 import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,5 +71,28 @@ class MemoryToolsTest {
         assertEquals(1, store.workingNotes().size)
         assertEquals("mood", store.workingNotes()[0].key)
         assertEquals("energetic", store.workingNotes()[0].value)
+    }
+
+    @Test fun `recallFact returns top hits when encoder is present`() = runTest {
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao(), encoder = FakeEncoder())
+        val tools = MemoryTools(store)
+        tools.rememberFact("employer", "Globex", "demographics")
+        tools.rememberFact("favorite_food", "Thai curry", "preferences")
+
+        val result = tools.recallFact("where do I work employer")
+        @Suppress("UNCHECKED_CAST")
+        val hits = result["facts"] as? List<Map<String, Any?>>
+        assertTrue("expected hits, got $result", hits != null && hits.isNotEmpty())
+        assertEquals("employer", hits!![0]["key"])
+        assertEquals("Globex", hits[0]["value"])
+    }
+
+    @Test fun `recallFact reports no matches when encoder is missing`() {
+        val store = MemoryStore(FakeFactDao(), FakeEpisodeDao())  // encoder = null
+        val tools = MemoryTools(store)
+        tools.rememberFact("employer", "Globex", "demographics")
+
+        val result = tools.recallFact("employer")
+        assertTrue("status string explains the disabled state", (result["status"] as? String)?.contains("no matching") == true)
     }
 }

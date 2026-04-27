@@ -9,6 +9,10 @@ import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import io.github.chasedreaminfinity.voiceagent.tools.BuiltinTools
 import io.github.chasedreaminfinity.voiceagent.tools.MemoryTools
 import io.github.chasedreaminfinity.voiceagent.ui.chat.ChatViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class VoiceAgentApp : Application() {
 
@@ -18,6 +22,11 @@ class VoiceAgentApp : Application() {
         private set
     lateinit var agent: AgentEngine
         private set
+
+    // App-scoped IO supervisor used for one-shot startup work (memory
+    // embedding backfill). Survives configuration changes; never cancelled
+    // explicitly because the process death implicitly cancels it.
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -35,5 +44,12 @@ class VoiceAgentApp : Application() {
             toolSets = listOf(BuiltinTools(this), MemoryTools(memory)),
             memory = memory,
         )
+
+        // Backfill embeddings for any rows that don't have them — covers
+        // facts/episodes that came over from the JSON migration and any
+        // rows written before the encoder model was pushed to the
+        // device. Idempotent and bounded; runs on IO so it doesn't
+        // block onCreate. No-op if the encoder isn't loaded yet.
+        appScope.launch { memory.ensureEmbeddingsBackfilled() }
     }
 }

@@ -3,6 +3,7 @@ package io.github.chasedreaminfinity.voiceagent.voice
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -145,6 +146,19 @@ class AudioCaptureEngine(private val context: Context) {
         } else null
         Log.d(TAG, "AudioRecord ready, AEC=${aec != null}")
 
+        // Switch the system audio mode into MODE_IN_COMMUNICATION while
+        // we hold the mic. AcousticEchoCanceler.create() only attaches
+        // the canceler — the HAL still needs the playback path to be
+        // routed through the same VoIP pipeline for the cancellation
+        // to actually engage. Setting MODE_IN_COMMUNICATION forces all
+        // playback (including TextToSpeech) through that path and lets
+        // the AEC see the far-end signal it needs as a reference. The
+        // mode is restored to NORMAL in the finally block below.
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val priorMode = audioManager.mode
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        Log.d(TAG, "AudioManager.mode: $priorMode -> ${audioManager.mode}")
+
         val vad = try {
             VadProcessor(context)
         } catch (e: Exception) {
@@ -231,6 +245,9 @@ class AudioCaptureEngine(private val context: Context) {
             try { aec?.release() } catch (_: Exception) {}
             rec.release()
             vad.close()
+            // Restore the audio mode so other apps/streams aren't stuck
+            // in MODE_IN_COMMUNICATION (which would mute media volume).
+            try { audioManager.mode = priorMode } catch (_: Exception) {}
         }
     }
 

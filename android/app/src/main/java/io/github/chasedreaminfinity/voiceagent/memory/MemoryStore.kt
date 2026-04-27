@@ -7,6 +7,11 @@ import io.github.chasedreaminfinity.voiceagent.memory.db.EpisodeDao
 import io.github.chasedreaminfinity.voiceagent.memory.db.EpisodeEntity
 import io.github.chasedreaminfinity.voiceagent.memory.db.FactDao
 import io.github.chasedreaminfinity.voiceagent.memory.db.FactEntity
+import io.github.chasedreaminfinity.voiceagent.memory.embeddings.EmbeddingIndex
+import io.github.chasedreaminfinity.voiceagent.memory.embeddings.Encoder
+import io.github.chasedreaminfinity.voiceagent.memory.embeddings.OnnxEncoder
+import io.github.chasedreaminfinity.voiceagent.memory.embeddings.toBlob
+import io.github.chasedreaminfinity.voiceagent.memory.embeddings.toFloatArray
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,14 +43,17 @@ import java.util.UUID
 class MemoryStore internal constructor(
     private val factDao: FactDao,
     private val episodeDao: EpisodeDao,
+    private val encoder: Encoder? = null,
     migrationRoot: File? = null,
 ) {
 
     companion object {
         /**
          * Production factory. Owns the Room database lifecycle (single
-         * instance per app process) and points the one-shot JSON
-         * migration at `<context.filesDir>/memory/` so existing
+         * instance per app process), wires the [OnnxEncoder] for
+         * semantic retrieval (lazy-loads from
+         * `<filesDir>/embeddings/`), and points the one-shot JSON
+         * migration at `<filesDir>/memory/` so existing
          * `facts.json` / `episodes.json` from the previous build are
          * absorbed on first launch with the new build.
          */
@@ -54,11 +62,15 @@ class MemoryStore internal constructor(
             return MemoryStore(
                 factDao = db.factDao(),
                 episodeDao = db.episodeDao(),
+                encoder = OnnxEncoder(context),
                 migrationRoot = File(context.filesDir, "memory"),
             )
         }
 
         private const val TAG = "MemoryStore"
+
+        /** Default top-k for [recallFacts] when the caller doesn't override. */
+        const val DEFAULT_FACT_TOP_K = 3
     }
 
     private val mutex = Mutex()
@@ -67,11 +79,18 @@ class MemoryStore internal constructor(
     // Room (and from the legacy JSON files via the one-shot migration).
     // Kept in sync with the DAOs on every write so the existing sync
     // accessors (allFacts, allEpisodes, recentEpisodes, buildContext) stay
-    // sync — semantic-retrieval refactor will switch these to suspend
-    // DAO queries and drop the mirror.
+    // sync.
     private var facts: MutableList<SemanticFact> = mutableListOf()
     private var episodes: MutableList<Episode> = mutableListOf()
     private val working: MutableMap<String, String> = mutableMapOf()
+
+    // Cosine indexes over fact / episode embeddings. Hydrated at init
+    // from the BLOB columns; kept in sync on every write that produced
+    // a non-null embedding. Empty when the encoder isn't loaded yet
+    // (model files missing) — semantic retrieval silently degrades to
+    // dump-all in that case.
+    private val factIndex = EmbeddingIndex()
+    private val episodeIndex = EmbeddingIndex()
 
     private var currentSessionId: String? = null
 
@@ -80,11 +99,73 @@ class MemoryStore internal constructor(
         // file IO at construction). The cost is bounded: a few DAO reads
         // (~ms each) plus a possible one-time JSON ingestion the first
         // time the new build runs against an old install.
+        //
+        // We do NOT trigger encoder load here — first encode (typically
+        // from a background backfill or an upsertFact) does that lazily
+        // on Dispatchers.IO so the constructor stays cheap.
         runBlocking {
             migrateFromJsonIfPresent(migrationRoot)
             facts = factDao.all().map { it.toDomain() }.toMutableList()
             episodes = episodeDao.all().map { it.toDomain() }.toMutableList()
+            // Hydrate indexes from the BLOB columns. Rows that were never
+            // embedded (legacy JSON migrants, or rows written before the
+            // encoder was loaded) just don't appear in the index.
+            for (row in factDao.all()) {
+                row.embedding?.let { factIndex.put(row.key, it.toFloatArray()) }
+            }
+            for (row in episodeDao.all()) {
+                row.embedding?.let { episodeIndex.put(row.sessionId, it.toFloatArray()) }
+            }
         }
+    }
+
+    /**
+     * Encode any rows with null embeddings — covers JSON-migrated rows
+     * and rows written before the encoder was available. Idempotent;
+     * call from a background coroutine after [VoiceAgentApp] has
+     * finished its hot-path setup. No-op when the encoder isn't loaded.
+     *
+     * Encoding runs OUTSIDE the mutex (each `enc.encode` is tens to
+     * hundreds of ms of ONNX inference). Holding the mutex across the
+     * loop would block any concurrent `upsertFact` / `forgetFact` /
+     * `startSession` for the entire backfill. We instead snapshot the
+     * unembedded rows under the lock, encode them lock-free, then
+     * write back under a fresh lock.
+     */
+    suspend fun ensureEmbeddingsBackfilled() {
+        val enc = encoder ?: return
+
+        // Snapshot work under the lock — short critical section.
+        data class FactWork(val key: String, val text: String)
+        data class EpisodeWork(val sessionId: String, val text: String)
+        val factWork: List<FactWork>
+        val episodeWork: List<EpisodeWork>
+        mutex.withLock {
+            factWork = factDao.all()
+                .filter { it.embedding == null }
+                .map { FactWork(it.key, "${it.key}: ${it.value}") }
+            episodeWork = episodeDao.all()
+                .filter { it.embedding == null && it.summary != null }
+                .map { EpisodeWork(it.sessionId, it.summary!!) }
+        }
+
+        // Encode lock-free.
+        val factVecs = factWork.mapNotNull { w -> enc.encode(w.text)?.let { w.key to it } }
+        val episodeVecs = episodeWork.mapNotNull { w -> enc.encode(w.text)?.let { w.sessionId to it } }
+
+        // Write back under the lock.
+        if (factVecs.isEmpty() && episodeVecs.isEmpty()) return
+        mutex.withLock {
+            for ((key, vec) in factVecs) {
+                factDao.setEmbedding(key, vec.toBlob())
+                factIndex.put(key, vec)
+            }
+            for ((id, vec) in episodeVecs) {
+                episodeDao.setEmbedding(id, vec.toBlob())
+                episodeIndex.put(id, vec)
+            }
+        }
+        Log.i(TAG, "backfilled ${factVecs.size + episodeVecs.size} embeddings")
     }
 
     /**
@@ -172,17 +253,23 @@ class MemoryStore internal constructor(
         summary: String,
         topics: List<String>,
         tasksCompleted: List<String>,
-    ) = mutex.withLock {
-        val now = System.currentTimeMillis()
-        episodeDao.setSummary(sessionId, summary, topics, tasksCompleted, now)
-        val idx = episodes.indexOfLast { it.sessionId == sessionId }
-        if (idx >= 0) {
-            episodes[idx] = episodes[idx].copy(
-                summary = summary,
-                topics = topics,
-                tasksCompleted = tasksCompleted,
-                endedAt = episodes[idx].endedAt ?: now,
-            )
+    ) {
+        // Encode the summary outside the mutex (same reasoning as upsertFact).
+        val embed = encoder?.encode(summary)
+        mutex.withLock {
+            val now = System.currentTimeMillis()
+            episodeDao.setSummary(sessionId, summary, topics, tasksCompleted, now)
+            if (embed != null) episodeDao.setEmbedding(sessionId, embed.toBlob())
+            val idx = episodes.indexOfLast { it.sessionId == sessionId }
+            if (idx >= 0) {
+                episodes[idx] = episodes[idx].copy(
+                    summary = summary,
+                    topics = topics,
+                    tasksCompleted = tasksCompleted,
+                    endedAt = episodes[idx].endedAt ?: now,
+                )
+            }
+            if (embed != null) episodeIndex.put(sessionId, embed)
         }
     }
 
@@ -195,34 +282,73 @@ class MemoryStore internal constructor(
         value: String,
         category: FactCategory = FactCategory.OTHER,
         confidence: Double = 1.0,
-    ) = mutex.withLock {
-        val now = System.currentTimeMillis()
-        val existing = facts.indexOfFirst { it.key == key }
-        val next = if (existing >= 0) {
-            facts[existing].copy(
-                value = value,
-                category = category,
-                confidence = confidence,
-                sourceSession = currentSessionId,
-                updatedAt = now,
-            )
-        } else {
-            SemanticFact(
-                key = key, value = value, category = category, confidence = confidence,
-                sourceSession = currentSessionId, createdAt = now, updatedAt = now,
-            )
+    ) {
+        // Encode OUTSIDE the mutex — the encoder runs on Dispatchers.IO
+        // and shouldn't block other writes for hundreds of ms while it
+        // tokenizes + runs the ONNX session. The mutex protects only
+        // the DAO+mirror+index write.
+        val embeddingBytes = encoder?.encode("$key: $value")?.let { vec ->
+            VecPair(vec, vec.toBlob())
         }
-        factDao.upsert(FactEntity.fromDomain(next))
-        if (existing >= 0) facts[existing] = next else facts.add(next)
+        mutex.withLock {
+            val now = System.currentTimeMillis()
+            val existing = facts.indexOfFirst { it.key == key }
+            val next = if (existing >= 0) {
+                facts[existing].copy(
+                    value = value,
+                    category = category,
+                    confidence = confidence,
+                    sourceSession = currentSessionId,
+                    updatedAt = now,
+                )
+            } else {
+                SemanticFact(
+                    key = key, value = value, category = category, confidence = confidence,
+                    sourceSession = currentSessionId, createdAt = now, updatedAt = now,
+                )
+            }
+            factDao.upsert(FactEntity.fromDomain(next, embedding = embeddingBytes?.bytes))
+            if (existing >= 0) facts[existing] = next else facts.add(next)
+            if (embeddingBytes != null) factIndex.put(key, embeddingBytes.vec)
+        }
     }
 
     suspend fun forgetFact(key: String): Boolean = mutex.withLock {
         val rows = factDao.deleteByKey(key)
         val mirrorRemoved = facts.removeAll { it.key == key }
+        factIndex.remove(key)
         rows > 0 || mirrorRemoved
     }
 
     fun allFacts(): List<SemanticFact> = facts.toList()
+
+    /**
+     * Top-[k] facts most similar to [query] by cosine in the embedding
+     * space. Returns an empty list when the index is empty (encoder
+     * not loaded, or no embedded rows yet) — callers should treat that
+     * as "fall back to recency" or "skip the recall." Encoding the
+     * query happens outside the mutex; the index lookup + mirror
+     * read are inside it (the EmbeddingIndex contract calls itself
+     * not-thread-safe; the mutex is the discipline).
+     */
+    suspend fun recallFacts(query: String, k: Int = DEFAULT_FACT_TOP_K): List<SemanticFact> {
+        val q = encoder?.encode(query) ?: return emptyList()
+        return mutex.withLock {
+            val hits = factIndex.topK(q, k)
+            if (hits.isEmpty()) emptyList()
+            else {
+                val byKey = facts.associateBy { it.key }
+                hits.mapNotNull { (id, _) -> byKey[id] }
+            }
+        }
+    }
+
+    /** Box for the encoded vector + its serialized BLOB form. */
+    private data class VecPair(val vec: FloatArray, val bytes: ByteArray) {
+        // data class would synthesise structural equals on the arrays
+        // (reference identity), which we don't need; this class is
+        // private and never compared. Suppress the lint anyway.
+    }
 
     // ---- Tier 2 — episodes -------------------------------------------------
 
@@ -249,27 +375,49 @@ class MemoryStore internal constructor(
      * Format the three tiers into a context block to prepend to the agent's
      * system instruction. Returns null when nothing is known yet so the
      * caller can pass the bare base instruction.
+     *
+     * When [query] is non-null and the encoder is loaded, facts and
+     * episodes are filtered to the top-k most cosine-similar to the
+     * query — keeps the prompt focused as memory grows. When [query] is
+     * null (or the encoder isn't loaded yet), falls back to the legacy
+     * dump-all-with-recent-episodes behaviour. In both modes the
+     * rendered block is hard-capped at [MAX_CONTEXT_CHARS] so a
+     * fact-rich user can't push the prompt past Gemma's KV budget.
+     *
+     * Each fact line is suffixed with `(age, confidence-glyph)` so the
+     * model can reason about freshness — `name: Alice (today, ◆◆◆)`.
      */
-    fun buildContext(): String? {
-        val factsByCategory = facts.groupBy { it.category }
-        val episodes = recentEpisodes()
+    suspend fun buildContext(query: String? = null): String? {
         val notes = workingNotes()
-        if (factsByCategory.isEmpty() && episodes.isEmpty() && notes.isEmpty()) return null
+        val (factsToRender, episodesToRender) = pickRetrieval(query)
+        if (factsToRender.isEmpty() && episodesToRender.isEmpty() && notes.isEmpty()) return null
 
         val sb = StringBuilder()
-        sb.append("\n[What you know about the user]")
-
-        // Facts grouped by category, stable order.
-        FactCategory.values().forEach { cat ->
-            val rows = factsByCategory[cat]?.sortedBy { it.key } ?: return@forEach
-            sb.append("\n  ").append(cat.displayName())
-            rows.forEach { sb.append("\n    ").append(it.key).append(": ").append(it.value) }
+        if (factsToRender.isNotEmpty()) {
+            sb.append("\n[What you know about the user]")
+            // Group by category, stable enum order. Within category,
+            // confidence DESC then updatedAt DESC so the highest-trust,
+            // freshest facts surface first.
+            val grouped = factsToRender.groupBy { it.category }
+            FactCategory.values().forEach { cat ->
+                val rows = grouped[cat] ?: return@forEach
+                if (rows.isEmpty()) return@forEach
+                sb.append("\n  ").append(cat.displayName())
+                rows.sortedWith(
+                    compareByDescending<SemanticFact> { it.confidence }
+                        .thenByDescending { it.updatedAt },
+                ).forEach { f ->
+                    sb.append("\n    ").append(f.key).append(": ").append(f.value)
+                        .append(" (").append(formatAge(f.updatedAt))
+                        .append(", ").append(formatConfidence(f.confidence)).append(")")
+                }
+            }
         }
 
-        if (episodes.isNotEmpty()) {
+        if (episodesToRender.isNotEmpty()) {
             sb.append("\n\n[Recent conversations]")
             val date = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            episodes.forEach { ep ->
+            episodesToRender.forEach { ep ->
                 val d = ep.endedAt?.let { date.format(Date(it)) } ?: "?"
                 sb.append("\n  ").append(d).append(": ").append(ep.summary ?: "(no summary)")
             }
@@ -281,7 +429,81 @@ class MemoryStore internal constructor(
         }
 
         sb.append("\n[End of memory]")
-        return sb.toString()
+        val rendered = sb.toString()
+        return if (rendered.length <= MAX_CONTEXT_CHARS) rendered
+        else rendered.take(MAX_CONTEXT_CHARS) + "\n[memory truncated]"
     }
 
+    /**
+     * Choose the facts and episodes to render in [buildContext]. Top-k
+     * by query embedding when the encoder is loaded and the indexes are
+     * non-empty; recency-only fallback otherwise (and identical legacy
+     * behaviour when [query] is null).
+     *
+     * Logs the cosine hits at DEBUG so a contributor can verify
+     * retrieval per turn via `adb logcat -s MemoryStore`.
+     */
+    private suspend fun pickRetrieval(query: String?): Pair<List<SemanticFact>, List<Episode>> {
+        if (query.isNullOrBlank() || encoder == null || factIndex.isEmpty()) {
+            return facts.toList() to recentEpisodes()
+        }
+        val qVec = encoder.encode(query)
+            ?: return facts.toList() to recentEpisodes()
+
+        // Index lookup + mirror reads under the mutex — see EmbeddingIndex
+        // KDoc for the contract.
+        val factHits: List<Pair<String, Float>>
+        val episodeHits: List<Pair<String, Float>>
+        val pickedFacts: List<SemanticFact>
+        val pickedEpisodes: List<Episode>
+        mutex.withLock {
+            factHits = factIndex.topK(qVec, K_FACTS)
+            episodeHits = episodeIndex.topK(qVec, K_EPISODES)
+            val byKey = facts.associateBy { it.key }
+            val byId = episodes.associateBy { it.sessionId }
+            pickedFacts = factHits.mapNotNull { (id, _) -> byKey[id] }
+            pickedEpisodes = episodeHits
+                .mapNotNull { (id, _) -> byId[id] }
+                .filter { it.endedAt != null && it.summary != null && it.sessionId != currentSessionId }
+        }
+
+        // Debug trace for verifying cosine ranking per turn. Gated on
+        // BuildConfig.DEBUG isn't worth the dependency from memory/ →
+        // app/, but Log.d itself is a no-op in release builds (the JNI
+        // log call short-circuits on the priority threshold). String
+        // formatting still happens; keep it cheap.
+        if (factHits.isNotEmpty() || episodeHits.isNotEmpty()) {
+            Log.d(
+                TAG,
+                "retrieval q='${query.take(60)}' → facts=${factHits.joinToString(",") { "${it.first}=%.2f".format(it.second) }} " +
+                    "episodes=${episodeHits.joinToString(",") { "${it.first.take(8)}=%.2f".format(it.second) }}",
+            )
+        }
+        return pickedFacts to pickedEpisodes
+    }
+
+    private fun formatAge(updatedAt: Long): String {
+        val now = System.currentTimeMillis()
+        val days = ((now - updatedAt) / 86_400_000L).toInt()
+        return when {
+            days < 1 -> "today"
+            days == 1 -> "1 day ago"
+            days < 30 -> "$days days ago"
+            days < 365 -> "${days / 30} mo ago"
+            else -> "${days / 365} yr ago"
+        }
+    }
+
+    private fun formatConfidence(c: Double): String = when {
+        c >= 0.9 -> "◆◆◆"
+        c >= 0.6 -> "◆◆"
+        else -> "◆"
+    }
 }
+
+/** Top-k for fact retrieval in [MemoryStore.buildContext] when a query is supplied. */
+private const val K_FACTS = 8
+/** Top-k for episode retrieval in [MemoryStore.buildContext] when a query is supplied. */
+private const val K_EPISODES = 3
+/** Hard cap on rendered memory-context length so a fact-rich user can't blow Gemma's KV budget. */
+private const val MAX_CONTEXT_CHARS = 2400

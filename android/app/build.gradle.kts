@@ -18,6 +18,15 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
+
+        // Ship arm64-v8a only — our target hardware is Snapdragon
+        // (S26+ in particular). The encoder + tokenizer + LiteRT-LM
+        // native libs total ~50 MB per ABI; restricting to one ABI
+        // alone cuts ~150 MB off the APK and avoids shipping
+        // libc++_shared.so for ABIs we don't run.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
@@ -128,6 +137,26 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
+
+    // HuggingFace tokenizers (via DJL's JNI wrapper over the Rust core) —
+    // converts text into the integer token IDs the sentence encoder
+    // expects. Loaded from the same tokenizer.json that ships alongside
+    // the encoder ONNX. ~2-3 MB of arm64 native lib. The encoder model
+    // itself is pushed to the device sandbox via adb (see CLAUDE.md +
+    // README), mirroring how Gemma is delivered.
+    //
+    // The :tokenizers JAR has Java wrappers; the actual native libdjl
+    // _tokenizer.so for Android lives in :tokenizer-native and must be
+    // declared explicitly — without it loadLibrary fails with
+    // UnsatisfiedLinkError at first encode.
+    implementation(libs.djl.huggingface.tokenizers)
+    implementation(libs.djl.android.tokenizer.native)
+
+    // onnxruntime-android — already present transitively via android-vad,
+    // but declared directly so the encoder's Kotlin imports compile (the
+    // transitive bring-in is runtime-only). Same version that android-vad
+    // resolves to, so no native-lib duplication.
+    implementation(libs.onnxruntime.android)
 
     // Serialization & coroutines
     implementation(libs.kotlinx.serialization)

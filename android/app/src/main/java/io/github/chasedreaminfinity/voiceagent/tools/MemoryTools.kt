@@ -60,6 +60,28 @@ class MemoryTools(private val store: MemoryStore) : ToolSet {
         return mapOf("status" to "noted $key=$value")
     }
 
+    @Tool(description = "Look up what you've remembered about the user. Use when the user asks about prior facts ('do you remember my employer?', 'what did I tell you about my kids?') or when you need a specific detail not visible in the system context. Returns the top matching facts by semantic similarity.")
+    fun recallFact(
+        @ToolParam(description = "Free-text query describing what to look up, e.g. 'employer', 'children's names', 'travel plans', 'dietary restrictions'.")
+        query: String,
+    ): Map<String, Any> = runBlocking {
+        val q = query.trim()
+        if (q.isBlank()) return@runBlocking mapOf<String, Any>("error" to "query must be non-empty")
+        val hits = store.recallFacts(q, k = 3)
+        if (hits.isEmpty()) {
+            mapOf("status" to "no matching facts (semantic retrieval may be disabled if the encoder isn't loaded)")
+        } else {
+            mapOf("facts" to hits.map { f ->
+                mapOf(
+                    "key" to f.key,
+                    "value" to f.value,
+                    "category" to f.category.name.lowercase(),
+                    "confidence" to f.confidence,
+                )
+            })
+        }
+    }
+
     private fun parseCategory(s: String): FactCategory = try {
         FactCategory.valueOf(s.trim().uppercase())
     } catch (_: IllegalArgumentException) {
