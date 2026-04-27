@@ -9,9 +9,14 @@ import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import io.github.chasedreaminfinity.voiceagent.tools.BuiltinTools
 import io.github.chasedreaminfinity.voiceagent.tools.MemoryTools
 import io.github.chasedreaminfinity.voiceagent.ui.chat.ChatViewModel
+import io.github.chasedreaminfinity.voiceagent.voice.KokoroTtsEngine
+import io.github.chasedreaminfinity.voiceagent.voice.RoutingTtsEngine
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 class VoiceAgentApp : Application() {
@@ -21,6 +26,16 @@ class VoiceAgentApp : Application() {
     lateinit var memory: MemoryStore
         private set
     lateinit var agent: AgentEngine
+        private set
+
+    /**
+     * App-scoped TTS instance — both children loaded eagerly at app
+     * start so the first voice-mode entry doesn't pay session-creation
+     * + warm-up cost. ChatViewModel awaits [ttsInitJob] before using it.
+     */
+    lateinit var tts: RoutingTtsEngine
+        private set
+    lateinit var ttsInitJob: Deferred<Boolean>
         private set
 
     // App-scoped IO supervisor used for one-shot startup work (memory
@@ -37,6 +52,14 @@ class VoiceAgentApp : Application() {
             .getString(ChatViewModel.PREF_ACTIVE_MODEL, null)
         Models.all.firstOrNull { it.fileName == savedFileName }?.let { Models.current = it }
 
+        // Pre-create the Kokoro asset dirs at app start (under the app's UID)
+        // so a later `adb push` lands in app-traversable directories. Without
+        // this, `adb push` to a non-existent path creates the dir as the
+        // `shell` user, mirroring the gotcha documented on `OnnxEncoder`. The
+        // engine itself is constructed lazily inside `RoutingTtsEngine` on
+        // first voice-mode entry; this just races the dir creation ahead.
+        File(getExternalFilesDir(null), "${KokoroTtsEngine.KOKORO_DIR}/${KokoroTtsEngine.VOICES_DIR}").mkdirs()
+
         llm = LlmEngine(this)
         memory = MemoryStore.create(this)
         agent = AgentEngine(
@@ -51,5 +74,16 @@ class VoiceAgentApp : Application() {
         // device. Idempotent and bounded; runs on IO so it doesn't
         // block onCreate. No-op if the encoder isn't loaded yet.
         appScope.launch { memory.ensureEmbeddingsBackfilled() }
+
+        // Preload TTS at app start so the first voice-mode entry doesn't
+        // pay the ONNX-session-create + voice-tensor-decode + warm-up
+        // cost (~0.5–1 s on Snapdragon for the Kokoro path). System TTS
+        // also warms its TextToSpeech connection here. ChatViewModel
+        // awaits the resulting Deferred before using the engine, so a
+        // user who enters voice mode before init finishes still gets
+        // the right answer — they just wait the same time they would
+        // have anyway, only the wait happens earlier.
+        tts = RoutingTtsEngine(this)
+        ttsInitJob = appScope.async { tts.initialize() }
     }
 }

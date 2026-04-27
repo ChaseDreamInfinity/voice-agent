@@ -9,7 +9,16 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 
-class TtsEngine(private val context: Context) {
+/**
+ * Android `TextToSpeech` backend. Default for all non-English locales (and
+ * fallback for English when [KokoroTtsEngine] init fails because its model
+ * files weren't pushed to the device).
+ *
+ * Was named `TtsEngine` before the routing-layer split. Body unchanged
+ * besides the [TtsEngineApi] conformance and removal of the static
+ * `extractSentences` companion (now [SentenceExtractor]).
+ */
+class SystemTtsEngine(private val context: Context) : TtsEngineApi {
 
     private var tts: TextToSpeech? = null
     private var onDoneCallback: (() -> Unit)? = null
@@ -31,7 +40,7 @@ class TtsEngine(private val context: Context) {
     // assuming onError is always delivered before stop() returns — it isn't.
     @Volatile private var suppressOnDone: Boolean = false
 
-    suspend fun initialize(): Boolean = suspendCancellableCoroutine { cont ->
+    override suspend fun initialize(): Boolean = suspendCancellableCoroutine { cont ->
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 // Default to the device locale so first utterance matches the
@@ -94,7 +103,7 @@ class TtsEngine(private val context: Context) {
      * TTS engines leave the previously-selected locale in place — speech
      * keeps working in the prior language rather than failing silently.
      */
-    fun setLanguage(locale: Locale): Boolean {
+    override fun setLanguage(locale: Locale): Boolean {
         val status = tts?.setLanguage(locale) ?: return false
         return status == TextToSpeech.LANG_AVAILABLE ||
             status == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
@@ -111,7 +120,7 @@ class TtsEngine(private val context: Context) {
      * (zh-CN) and `zh-Hant` → Traditional Chinese (zh-TW) so the engine
      * actually finds a voice.
      */
-    fun setLanguageTag(tag: String): Boolean = setLanguage(normalizeLocale(tag))
+    override fun setLanguageTag(tag: String): Boolean = setLanguage(normalizeLocale(tag))
 
     private fun normalizeLocale(tag: String): Locale = when (tag.lowercase()) {
         "zh", "zh-hans", "zh-cn" -> Locale.SIMPLIFIED_CHINESE
@@ -120,7 +129,7 @@ class TtsEngine(private val context: Context) {
     }
 
     /** Feed a sentence chunk. [isLast] triggers the done callback after this chunk finishes. */
-    fun speak(chunk: String, isLast: Boolean = false) {
+    override fun speak(chunk: String, isLast: Boolean) {
         // Clear the barge-in suppression on the queueing of a new last-chunk
         // so the next normal turn's onDone fires the mic re-arm.
         if (isLast) suppressOnDone = false
@@ -135,41 +144,17 @@ class TtsEngine(private val context: Context) {
      * CLAUDE.md TTS notes). Used by ChatViewModel's barge-in handler so the
      * mic-re-arm callback doesn't race the new turn the user just started.
      */
-    fun stop() {
+    override fun stop() {
         suppressOnDone = true
         tts?.stop()
     }
 
-    fun setOnDone(callback: () -> Unit) {
+    override fun setOnDone(callback: () -> Unit) {
         onDoneCallback = callback
     }
 
-    fun shutdown() {
+    override fun shutdown() {
         tts?.shutdown()
         tts = null
-    }
-
-    companion object {
-        // ASCII terminators require trailing whitespace or end-of-string so
-        // we don't split mid-decimal ("3.14"). CJK terminators (。！？) are
-        // unambiguous on their own and don't take trailing whitespace, so we
-        // match them anywhere — without this branch, Chinese / Japanese /
-        // Korean replies never produce sentences and TTS language detection
-        // never fires (resulting in CJK text being read with the device's
-        // default voice).
-        private val SENTENCE_END = Regex("(?:[.!?](?:\\s|$))|[。！？]")
-
-        /** Splits streaming tokens into sentence chunks for low-latency TTS. */
-        fun extractSentences(buffer: StringBuilder): List<String> {
-            val sentences = mutableListOf<String>()
-            var match = SENTENCE_END.find(buffer)
-            while (match != null) {
-                val end = match.range.last + 1
-                sentences.add(buffer.substring(0, end).trim())
-                buffer.delete(0, end)
-                match = SENTENCE_END.find(buffer)
-            }
-            return sentences
-        }
     }
 }

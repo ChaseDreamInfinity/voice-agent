@@ -21,7 +21,8 @@ import io.github.chasedreaminfinity.voiceagent.voice.AudioCaptureEngine
 import io.github.chasedreaminfinity.voiceagent.voice.CameraEngine
 import io.github.chasedreaminfinity.voiceagent.voice.LanguageDetector
 import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
-import io.github.chasedreaminfinity.voiceagent.voice.TtsEngine
+import io.github.chasedreaminfinity.voiceagent.voice.SentenceExtractor
+import io.github.chasedreaminfinity.voiceagent.voice.TtsEngineApi
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -116,7 +117,7 @@ class ChatViewModel(
     // and captureJpeg() runs on Dispatchers.IO inside sendAudioMessage.
     @Volatile private var cameraEngineInstance: CameraEngine? = null
 
-    private var tts: TtsEngine? = null
+    private var tts: TtsEngineApi? = null
     private var ttsReady = false
 
     private val languageDetector = LanguageDetector()
@@ -256,6 +257,11 @@ class ChatViewModel(
         viewModelScope.launch {
             val visibleSb = StringBuilder()
             val ttsSb = StringBuilder()
+            // Latency instrumentation: time from LLM stream start to first
+            // tts.speak() call. Pairs with AudioTrackPlayer's
+            // first_audio_write_ms to give a full per-turn breakdown.
+            val streamStartMs = System.currentTimeMillis()
+            var firstSpeakLogged = false
             try {
                 withContext(Dispatchers.IO) {
                     agent.run(text, history.toList()).collect { token ->
@@ -266,7 +272,7 @@ class ChatViewModel(
                         // the queue and audio resumes after the user hit "Close".
                         if (_state.value.voiceModeActive) {
                             ttsSb.append(token)
-                            val sentences = TtsEngine.extractSentences(ttsSb)
+                            val sentences = SentenceExtractor.extractSentences(ttsSb)
                             if (sentences.isNotEmpty()) {
                                 if (_state.value.voicePhase == VoicePhase.THINKING) {
                                     // First sentence available — detect the model's reply
@@ -274,12 +280,16 @@ class ChatViewModel(
                                     // update currentLanguage so the next mic open
                                     // matches even if the user switched languages.
                                     languageDetector.detect(sentences.first())?.let { tag ->
-                                        tts?.setLanguage(Locale.forLanguageTag(tag))
+                                        tts?.setLanguageTag(tag)
                                         currentLanguage = tag
                                     }
                                     _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
                                 }
                                 sentences.forEach { tts?.speak(it, isLast = false) }
+                                if (!firstSpeakLogged) {
+                                    firstSpeakLogged = true
+                                    Log.d(TAG, "first_speak_ms=${System.currentTimeMillis() - streamStartMs}")
+                                }
                             }
                         }
                         _state.update { s ->
@@ -293,7 +303,7 @@ class ChatViewModel(
                 history.add(HistoryTurn(text, visibleSb.toString()))
 
                 if (_state.value.voiceModeActive) {
-                    // Empty string routes to onError; TtsEngine routes both onDone
+                    // Empty string routes to onError; the engine routes both onDone
                     // and onError to the completion callback, so the state machine
                     // wouldn't hang — but " " keeps the semantics clean.
                     val tail = ttsSb.toString().trim()
@@ -333,8 +343,15 @@ class ChatViewModel(
     fun enterVoiceMode() {
         viewModelScope.launch {
             if (!ttsReady) {
-                val engine = TtsEngine(getApplication())
-                val ok = engine.initialize()
+                // Use the app-scoped TTS instance preloaded by VoiceAgentApp.
+                // The Deferred suspends until the initial init finishes — if
+                // it's already done (typical case after Gemma's slow load),
+                // resumes immediately. If the user opens voice mode before
+                // init finishes, they wait here once and the engine is
+                // ready for every subsequent entry.
+                val app = getApplication<VoiceAgentApp>()
+                val engine = app.tts
+                val ok = app.ttsInitJob.await()
                 if (!ok) {
                     _state.update { it.copy(error = "TTS unavailable on this device") }
                     return@launch
@@ -610,6 +627,10 @@ class ChatViewModel(
             val visibleSb = StringBuilder()
             val ttsSb = StringBuilder()
             var ttsUnlocked = false
+            // Latency instrumentation: time from voice-stream start (audio
+            // input handed to the agent) to first tts.speak() call. Pairs
+            // with AudioTrackPlayer's first_audio_write_ms log.
+            var firstSpeakLogged = false
             try {
                 withContext(Dispatchers.IO) {
                     // Burst-pick the sharpest of N=2 frames when the camera
@@ -648,7 +669,7 @@ class ChatViewModel(
                                     (System.currentTimeMillis() - streamStartMs > TTS_GATE_MS)
                             }
                             if (ttsUnlocked) {
-                                val sentences = TtsEngine.extractSentences(ttsSb)
+                                val sentences = SentenceExtractor.extractSentences(ttsSb)
                                 if (sentences.isNotEmpty()) {
                                     if (_state.value.voicePhase == VoicePhase.THINKING) {
                                         languageDetector.detect(sentences.first())?.let { tag ->
@@ -658,6 +679,10 @@ class ChatViewModel(
                                         enterSpeaking()
                                     }
                                     sentences.forEach { tts?.speak(it, isLast = false) }
+                                    if (!firstSpeakLogged) {
+                                        firstSpeakLogged = true
+                                        Log.d(TAG, "first_speak_ms=${System.currentTimeMillis() - streamStartMs}")
+                                    }
                                 }
                             }
                         }
@@ -789,7 +814,11 @@ class ChatViewModel(
         // recentEpisodes() filters out, so it won't pollute future retrieval.
         runBlocking { memory.endSession() }
         languageDetector.close()
-        tts?.shutdown()
+        // NOTE: do NOT shut down [tts] here. It's the app-scoped
+        // RoutingTtsEngine owned by VoiceAgentApp and outlives any
+        // individual ViewModel — calling shutdown() at onCleared would
+        // permanently disable TTS for any subsequent ViewModel (e.g.
+        // after a configuration-change recreation).
         speech.destroy()
         audioCapture?.release()
         cameraEngineInstance?.release()

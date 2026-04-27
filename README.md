@@ -1,6 +1,6 @@
 # Voice Agent
 
-On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying model is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
+On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS defaults to Android `TextToSpeech` and opts in to on-device [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) for English when the model files are pushed to the device (see below). Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
 > **Status:** early. Push-to-talk, text chat, and a hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies) work end-to-end on a Snapdragon 8 Elite. Barge-in during the THINKING phase works; mid-TTS interrupt is currently disabled (Samsung+Snapdragon AEC doesn't suppress echo reliably — mic is stopped during SPEAKING and re-armed after a 300 ms settling window). iOS port is deferred.
 
@@ -65,6 +65,29 @@ adb push encoder_export/tokenizer.json \
 
 The encoder loads lazily on first use; restart the app after pushing. New `rememberFact` writes get embedded automatically; existing facts (including the JSON-migrated ones) are backfilled in the background once the encoder is loaded.
 
+### Push the Kokoro English voice (optional, swaps in a higher-quality English TTS)
+
+By default English TTS goes through Android `TextToSpeech` (the same system voice used for every other language). Pushing Kokoro-82M opts the English path over to an on-device ONNX voice model — runs fully on-device, no cloud. CJK and other non-English locales continue to use system TTS regardless.
+
+```bash
+# Kokoro acoustic model (~86 MB) and one voice from onnx-community/Kokoro-82M-v1.0-ONNX
+adb push model.onnx \
+  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/model.onnx
+adb push voices/af_heart.bin \
+  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/voices/af_heart.bin
+adb push vocab.json \
+  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/vocab.json
+
+# Phoneme dictionary (word → IPA; from lookbe/open-phonemizer-onnx or any
+# compatible en_us phoneme dict keyed by language block)
+adb push phoneme_dict.json \
+  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/phoneme_dict.json
+```
+
+If any of those files are missing or fail to load, the routing layer silently falls back to `TextToSpeech` for English — same fail-open contract as the encoder. The routing decision is made at first-sentence language detection time, so English voice-mode replies pick Kokoro, Chinese / Japanese / etc. continue to use the system voice.
+
+Light text normalization runs only on the Kokoro path (currencies, percentages, ordinals, abbreviations, URLs, etc.) — system TTS does its own. See `voice/EnglishTextNormalizer.kt` for scope.
+
 ## Test
 
 ```bash
@@ -72,7 +95,7 @@ cd android
 ~/.gradle/wrapper/dists/gradle-8.13-bin/*/gradle-8.13/bin/gradle testDebugUnitTest
 ```
 
-76 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), TTS sentence-splitting (including CJK), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization, embedding index + semantic retrieval, JSON→Room migration. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
+183 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), TTS sentence-splitting including clause-level chunking (SentenceExtractorTest), English text normalization for Kokoro (numbers, currencies, ordinals, time, year, abbreviations, URLs — EnglishTextNormalizerTest + EnglishNormalizerRealisticTest), Kokoro phoneme tokenizer, OOV G2P (KokoroPhonemizerOovTest), TTS routing layer, arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization, embedding index + semantic retrieval, JSON→Room migration. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
 
 ## Architecture
 
