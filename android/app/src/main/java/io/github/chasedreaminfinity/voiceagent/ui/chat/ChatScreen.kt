@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
@@ -54,6 +55,18 @@ fun ChatScreen(modifier: Modifier = Modifier) {
 
     LaunchedEffect(state.messages.size) {
         if (state.messages.isNotEmpty()) listState.animateScrollToItem(0)
+    }
+
+    // Suppress the system screen-off timeout while voice-conversation mode is
+    // active. Without this the screen sleeps mid-conversation (the user isn't
+    // touching it, by design) and Android's power-saving cuts the mic.
+    // View.setKeepScreenOn flips the window's FLAG_KEEP_SCREEN_ON; effect is
+    // scoped to this composable + cleared on dispose so text-only sessions
+    // keep their normal timeout behavior.
+    val view = LocalView.current
+    DisposableEffect(state.voiceModeActive) {
+        view.keepScreenOn = state.voiceModeActive
+        onDispose { view.keepScreenOn = false }
     }
 
     // Top bar — flat Surface (no elevation/shadow), single hairline below.
