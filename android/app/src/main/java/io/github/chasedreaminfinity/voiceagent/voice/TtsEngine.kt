@@ -17,7 +17,10 @@ class TtsEngine(private val context: Context) {
     suspend fun initialize(): Boolean = suspendCancellableCoroutine { cont ->
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
+                // Default to the device locale so first utterance matches the
+                // user's likely language. ChatViewModel calls setLanguage()
+                // per turn after running ML Kit LID on the model's reply.
+                tts?.language = Locale.getDefault()
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) = Unit
                     override fun onDone(utteranceId: String?) = completeIfLast(utteranceId)
@@ -40,6 +43,38 @@ class TtsEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Try to switch the TTS voice to [locale]. Returns true if a voice for
+     * the requested language is installed and active; false on
+     * `LANG_MISSING_DATA` / `LANG_NOT_SUPPORTED`. On a false return, most
+     * TTS engines leave the previously-selected locale in place — speech
+     * keeps working in the prior language rather than failing silently.
+     */
+    fun setLanguage(locale: Locale): Boolean {
+        val status = tts?.setLanguage(locale) ?: return false
+        return status == TextToSpeech.LANG_AVAILABLE ||
+            status == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
+            status == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
+    }
+
+    /**
+     * BCP-47 tag overload of [setLanguage] that normalizes ambiguous tags
+     * before calling Android TTS. ML Kit Language Identification often
+     * returns just `"zh"` for Chinese with no script subtag, but
+     * `Locale.forLanguageTag("zh")` doesn't match any installed TTS voice on
+     * Samsung's bundled engine — the result is silent fallback to the
+     * previous (English) voice. Map `zh` / `zh-Hans` → Simplified Chinese
+     * (zh-CN) and `zh-Hant` → Traditional Chinese (zh-TW) so the engine
+     * actually finds a voice.
+     */
+    fun setLanguageTag(tag: String): Boolean = setLanguage(normalizeLocale(tag))
+
+    private fun normalizeLocale(tag: String): Locale = when (tag.lowercase()) {
+        "zh", "zh-hans", "zh-cn" -> Locale.SIMPLIFIED_CHINESE
+        "zh-hant", "zh-tw", "zh-hk" -> Locale.TRADITIONAL_CHINESE
+        else -> Locale.forLanguageTag(tag)
+    }
+
     /** Feed a sentence chunk. [isLast] triggers the done callback after this chunk finishes. */
     fun speak(chunk: String, isLast: Boolean = false) {
         val id = if (isLast) lastUtteranceId else UUID.randomUUID().toString()
@@ -60,7 +95,14 @@ class TtsEngine(private val context: Context) {
     }
 
     companion object {
-        private val SENTENCE_END = Regex("[.!?](?:\\s|$)")
+        // ASCII terminators require trailing whitespace or end-of-string so
+        // we don't split mid-decimal ("3.14"). CJK terminators (。！？) are
+        // unambiguous on their own and don't take trailing whitespace, so we
+        // match them anywhere — without this branch, Chinese / Japanese /
+        // Korean replies never produce sentences and TTS language detection
+        // never fires (resulting in CJK text being read with the device's
+        // default voice).
+        private val SENTENCE_END = Regex("(?:[.!?](?:\\s|$))|[。！？]")
 
         /** Splits streaming tokens into sentence chunks for low-latency TTS. */
         fun extractSentences(buffer: StringBuilder): List<String> {

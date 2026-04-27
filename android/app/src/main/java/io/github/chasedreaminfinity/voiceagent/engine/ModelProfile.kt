@@ -7,16 +7,13 @@ package io.github.chasedreaminfinity.voiceagent.engine
  * inside the `.litertlm` weights file and is applied internally by the
  * LiteRT-LM SDK; no app-side template is needed.
  *
- * **To switch the underlying model**, define a new [ModelProfile] and assign
- * it to [Models.current]. No other file in the codebase should mention a model
- * by name — `AgentEngine`, `LlmEngine`, `ChatViewModel`, and `ChatScreen` all
- * read from `Models.current` so the swap is a one-line change.
- *
- * The model swap is intentionally **not user-facing**: end users don't pick
- * the model. It's a developer/release-engineering concern.
+ * `Models.current` is mutable and *runtime-switchable* — `ChatViewModel`
+ * exposes a model picker that closes the engine, updates `current`, and
+ * re-initializes. Engines (`LlmEngine`, `AgentEngine`) read `current` lazily
+ * at call time so the swap propagates without re-instantiating them.
  */
 data class ModelProfile(
-    /** Human-readable label (used in dev logs and the on-screen "model not found" hint). */
+    /** Human-readable label (used in the model picker and the "model not found" hint). */
     val displayName: String,
     /** Filename in `getExternalFilesDir(null)/` — what `adb push` lands at. */
     val fileName: String,
@@ -33,9 +30,9 @@ data class SamplerProfile(
 )
 
 /**
- * Registry of model profiles known to the app. The active model is [current];
- * change that line to swap models. Add additional profiles here as new models
- * are validated.
+ * Registry of model profiles known to the app. Add new profiles to [all]
+ * to surface them in the picker. [current] is mutable and persists across
+ * launches via `SharedPreferences` (see `VoiceAgentApp`).
  */
 object Models {
     val GEMMA_4_E2B: ModelProfile = ModelProfile(
@@ -44,6 +41,24 @@ object Models {
         maxTokens = 4000,
     )
 
-    /** The model the app loads on startup. Swap this assignment to change models. */
-    val current: ModelProfile = GEMMA_4_E2B
+    val GEMMA_4_E4B: ModelProfile = ModelProfile(
+        displayName = "Gemma 4 E4B",
+        fileName = "gemma-4-E4B-it.litertlm",
+        maxTokens = 4000,
+    )
+
+    /** Order matters — this is the order shown in the picker dropdown. */
+    val all: List<ModelProfile> = listOf(GEMMA_4_E2B, GEMMA_4_E4B)
+
+    /**
+     * The currently active model. Mutable; updated by `ChatViewModel.switchModel()`
+     * (which also persists the choice). Engines read this lazily on every call so
+     * a swap doesn't require re-injecting them.
+     *
+     * Default is E4B: it's measurably better at the two-pass audio transcription
+     * path and at language matching when the conversation switches languages
+     * mid-thread. E2B is available in [all] for comparison.
+     */
+    @Volatile
+    var current: ModelProfile = GEMMA_4_E4B
 }

@@ -18,12 +18,12 @@
         </intent>
     </queries>
 
-    <!-- TODO: when persistent conversation history is added, set
-         android:allowBackup="false" so chat content isn't auto-uploaded to
-         Google Drive via Android Auto Backup. Today there's nothing to back up. -->
+    <!-- Persistent memory tiers (facts.json, episodes.json) live under
+         filesDir; allowBackup is false so chat-derived content isn't
+         auto-uploaded to Google Drive via Android Auto Backup. -->
     <application
         android:name=".VoiceAgentApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

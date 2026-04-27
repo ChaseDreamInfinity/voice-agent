@@ -53,4 +53,31 @@ class TtsEngineTest {
         assertEquals(listOf("The price is 3.14 dollars."), result)
         assertEquals("Done", buf.toString())
     }
+
+    @Test
+    fun `extractSentences splits on Chinese full-width period`() {
+        val buf = StringBuilder("现在是下午五点。东京天气不错")
+        val result = TtsEngine.extractSentences(buf)
+        assertEquals(listOf("现在是下午五点。"), result)
+        assertEquals("东京天气不错", buf.toString())
+    }
+
+    @Test
+    fun `extractSentences splits on Chinese question and exclamation marks`() {
+        val buf = StringBuilder("你好吗？我很好!再见")
+        val result = TtsEngine.extractSentences(buf)
+        // Mixed CJK and ASCII terminators — the ASCII '!' here is followed by
+        // CJK directly (no whitespace), so it doesn't split on the ASCII rule;
+        // the CJK '？' splits cleanly.
+        assertEquals(listOf("你好吗？"), result)
+        assertEquals("我很好!再见", buf.toString())
+    }
+
+    @Test
+    fun `extractSentences splits on full-width Chinese exclamation mark`() {
+        val buf = StringBuilder("太好了！谢谢")
+        val result = TtsEngine.extractSentences(buf)
+        assertEquals(listOf("太好了！"), result)
+        assertEquals("谢谢", buf.toString())
+    }
 }

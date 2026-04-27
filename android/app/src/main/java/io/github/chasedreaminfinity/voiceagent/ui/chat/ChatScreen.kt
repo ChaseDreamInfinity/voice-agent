@@ -13,10 +13,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -37,6 +40,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.chasedreaminfinity.voiceagent.VoiceAgentApp
+import io.github.chasedreaminfinity.voiceagent.engine.ModelProfile
 import io.github.chasedreaminfinity.voiceagent.engine.Models
 import io.github.chasedreaminfinity.voiceagent.model.Message
 
@@ -75,10 +79,11 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    "Voice Agent",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                ModelPicker(
+                    activeModel = state.activeModel,
+                    available = state.availableModels,
+                    enabled = !state.isLoading,
+                    onPick = vm::switchModel,
                     modifier = Modifier.weight(1f),
                 )
                 if (state.modelReady && state.messages.isNotEmpty()) {
@@ -135,6 +140,67 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     ),
             ) {
                 ChatInput(state, vm)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Header model picker — ChatGPT/Claude-style: tap the title to switch models
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ModelPicker(
+    activeModel: ModelProfile,
+    available: List<ModelProfile>,
+    enabled: Boolean,
+    onPick: (ModelProfile) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clickable(enabled = enabled) { expanded = true }
+                .padding(vertical = 4.dp),
+        ) {
+            Text(
+                text = activeModel.displayName,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Icon(
+                Icons.Filled.ArrowDropDown,
+                contentDescription = "Switch model",
+                tint = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            available.forEach { profile ->
+                val isActive = profile.fileName == activeModel.fileName
+                DropdownMenuItem(
+                    text = { Text(profile.displayName) },
+                    onClick = {
+                        expanded = false
+                        if (!isActive) onPick(profile)
+                    },
+                    trailingIcon = if (isActive) {
+                        {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = "Active model",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    } else null,
+                )
             }
         }
     }

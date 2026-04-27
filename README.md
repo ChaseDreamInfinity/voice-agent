@@ -1,14 +1,14 @@
 # Voice Agent
 
-On-device voice assistant for Android. Speech-to-text via Android `SpeechRecognizer`, on-device LLM (Gemma 4 E2B by default, via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)) running on the device's GPU, agentic tool-calling loop, and a Compose chat UI. The underlying model is swappable at build time via `engine/ModelProfile.kt` — Gemma 4 is the default but the runtime isn't tied to it.
+On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying model is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
-> **Status:** early. Push-to-talk, text chat, and a half-duplex hands-free voice-conversation mode (TTS replies + auto-cycling mic) work end-to-end on a Snapdragon 8 Elite. Full-duplex (barge-in / AEC) is deferred. iOS port is deferred.
+> **Status:** early. Push-to-talk, text chat, and a half-duplex hands-free voice-conversation mode (on-device transcription + TTS replies + auto-cycling mic) work end-to-end on a Snapdragon 8 Elite. Full-duplex (barge-in / AEC) is deferred. iOS port is deferred.
 
 ## Hardware requirements
 
 LLM inference uses LiteRT-LM's GPU/OpenCL backend. That means **Qualcomm Snapdragon only** for now — the runtime relies on `libOpenCL.so` from Qualcomm's vendor namespace. Verified device: Samsung Galaxy S26+ (Snapdragon 8 Elite). Other Snapdragon 8 Gen 2 / Gen 3 / Elite devices should work; non-Snapdragon devices (Tensor, Exynos, Dimensity) do not — see `CLAUDE.md` for the device matrix.
 
-The model itself is ~2.4 GB and is **not** bundled in the APK. You push it to the device once before first launch (see below).
+The model itself is **not** bundled in the APK. You push it to the device once before first launch (see below). Default model is Gemma 4 E4B (~3.4 GB on disk); the smaller E2B variant (~2.4 GB) is also supported and selectable from the in-app picker.
 
 ## Repo layout
 
@@ -35,14 +35,14 @@ The first build pulls down the Gradle wrapper and dependencies (~5 min on a cold
 
 ### Push the model to the device
 
-Download `gemma-4-E2B-it.litertlm` from [Hugging Face](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm), then:
+Download `gemma-4-E4B-it.litertlm` from Hugging Face (search `litert-community/gemma-4-E4B-it-litert-lm`), then:
 
 ```bash
-adb push gemma-4-E2B-it.litertlm \
+adb push gemma-4-E4B-it.litertlm \
   /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/
 ```
 
-The app auto-loads the model from that path on launch.
+The app auto-loads the model from that path on launch. E2B is also supported; push it to the same directory and switch via the in-app model picker.
 
 ## Test
 
@@ -51,7 +51,7 @@ cd android
 ~/.gradle/wrapper/dists/gradle-8.13-bin/*/gradle-8.13/bin/gradle testDebugUnitTest
 ```
 
-29 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring, TTS sentence-splitting, arithmetic-tool parser, BuiltinTools shape. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
+54 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring, WAV header construction (LlmEngineTest), TTS sentence-splitting (including CJK), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
 
 ## Architecture
 

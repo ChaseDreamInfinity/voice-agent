@@ -17,10 +17,21 @@ import org.junit.Test
  */
 class AgentEngineTest {
 
-    private class CapturingLlm(private val response: String = "ok") : LlmEngine(null) {
+    private class CapturingLlm(
+        private val audioResponse: String = "transcript-output",
+        private val textResponse: String = "reply-output",
+    ) : LlmEngine(null) {
         var lastUserInput: String = ""
+        var lastAudioBytes: ByteArray? = null
         var lastHistory: List<Pair<String, String>> = emptyList()
         var lastSystemInstruction: String? = null
+        var lastTools: List<ToolProvider> = emptyList()
+        // Per-overload captures so two-pass tests can inspect each stage.
+        var audioSystemInstruction: String? = null
+        var audioTools: List<ToolProvider> = emptyList()
+        var textSystemInstruction: String? = null
+        var textTools: List<ToolProvider> = emptyList()
+
         override fun generateStream(
             userInput: String,
             history: List<Pair<String, String>>,
@@ -30,7 +41,24 @@ class AgentEngineTest {
             lastUserInput = userInput
             lastHistory = history
             lastSystemInstruction = systemInstruction
-            return flowOf(response)
+            lastTools = tools
+            textSystemInstruction = systemInstruction
+            textTools = tools
+            return flowOf(textResponse)
+        }
+        override fun generateStream(
+            audioBytes: ByteArray,
+            history: List<Pair<String, String>>,
+            systemInstruction: String?,
+            tools: List<ToolProvider>,
+        ): Flow<String> {
+            lastAudioBytes = audioBytes
+            lastHistory = history
+            lastSystemInstruction = systemInstruction
+            lastTools = tools
+            audioSystemInstruction = systemInstruction
+            audioTools = tools
+            return flowOf(audioResponse)
         }
     }
 
@@ -38,7 +66,7 @@ class AgentEngineTest {
 
     @Test
     fun `plain response emitted as tokens`() = runTest {
-        val llm = CapturingLlm("hello world")
+        val llm = CapturingLlm(textResponse = "hello world")
         val tokens = AgentEngine(llm, EmptyToolSet).run("hi").toList()
         assertEquals(listOf("hello world"), tokens)
         assertEquals("hi", llm.lastUserInput)
@@ -62,5 +90,70 @@ class AgentEngineTest {
         AgentEngine(llm, EmptyToolSet).run("hi").toList()
         assertNotNull(llm.lastSystemInstruction)
         assertTrue(llm.lastSystemInstruction!!.contains("voice assistant"))
+    }
+
+    @Test
+    fun `audio overload runs two-pass transcribe-then-reply`() = runTest {
+        val llm = CapturingLlm(audioResponse = "现在几点", textResponse = "下午五点")
+        val pcm = ByteArray(8) { it.toByte() }
+        var captured: String? = null
+        val tokens = AgentEngine(llm, EmptyToolSet)
+            .run(pcm, history = emptyList(), onTranscript = { captured = it })
+            .toList()
+
+        // Pass 1 saw the audio bytes
+        assertArrayEquals(pcm, llm.lastAudioBytes)
+        // onTranscript fired with pass 1's output (the verbatim transcript)
+        assertEquals("现在几点", captured)
+        // Pass 2 received the transcript as text input
+        assertEquals("现在几点", llm.lastUserInput)
+        // Visible flow emits pass 2's text reply, not pass 1's transcript
+        assertEquals(listOf("下午五点"), tokens)
+    }
+
+    @Test
+    fun `audio pass 1 has no tools and uses transcribe-only system instruction`() = runTest {
+        val llm = CapturingLlm()
+        AgentEngine(llm, EmptyToolSet).run(ByteArray(4), onTranscript = {}).toList()
+        assertEquals(0, llm.audioTools.size)
+        assertNotNull(llm.audioSystemInstruction)
+        assertTrue(
+            "audio pass should use transcribe-only instruction",
+            llm.audioSystemInstruction!!.contains("Transcribe", ignoreCase = true),
+        )
+    }
+
+    @Test
+    fun `audio pass 2 uses normal text-mode system instruction and tools`() = runTest {
+        val llm = CapturingLlm()
+        AgentEngine(llm, EmptyToolSet).run(ByteArray(4), onTranscript = {}).toList()
+        // Pass 2 = text turn with the persistent tool set (EmptyToolSet here)
+        assertEquals(1, llm.textTools.size)
+        assertNotNull(llm.textSystemInstruction)
+        assertTrue(llm.textSystemInstruction!!.contains("voice assistant"))
+    }
+
+    @Test
+    fun `text overload omits transcribe-only instruction`() = runTest {
+        val llm = CapturingLlm()
+        AgentEngine(llm, EmptyToolSet).run("hi").toList()
+        // The text path's system instruction should not include the
+        // transcribe-only directive that pass-1 of the audio path uses.
+        // Match the actual TRANSCRIBE_INSTRUCTION prefix, not a paraphrase.
+        assertFalse(llm.lastSystemInstruction!!.contains("Transcribe the user's spoken audio"))
+    }
+
+    @Test
+    fun `audio with empty transcript falls back to placeholder`() = runTest {
+        val llm = CapturingLlm(audioResponse = "   ", textResponse = "ok")
+        var captured: String? = null
+        AgentEngine(llm, EmptyToolSet)
+            .run(ByteArray(4), onTranscript = { captured = it })
+            .toList()
+        // Pass 1 returned only whitespace; agent.run substitutes a placeholder
+        // so pass 2 still has something to feed the model and onTranscript
+        // never fires with an empty string.
+        assertEquals("[unintelligible audio]", captured)
+        assertEquals("[unintelligible audio]", llm.lastUserInput)
     }
 }

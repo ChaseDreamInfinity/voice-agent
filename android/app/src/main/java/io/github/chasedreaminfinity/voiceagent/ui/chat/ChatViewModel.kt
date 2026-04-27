@@ -1,7 +1,8 @@
 package io.github.chasedreaminfinity.voiceagent.ui.chat
 
 import android.app.Application
-import android.speech.SpeechRecognizer
+import android.content.Context
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -10,15 +11,23 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.chasedreaminfinity.voiceagent.VoiceAgentApp
 import io.github.chasedreaminfinity.voiceagent.engine.AgentEngine
 import io.github.chasedreaminfinity.voiceagent.engine.LlmEngine
+import io.github.chasedreaminfinity.voiceagent.engine.ModelProfile
 import io.github.chasedreaminfinity.voiceagent.engine.Models
+import io.github.chasedreaminfinity.voiceagent.memory.EpisodeSummarizer
+import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import io.github.chasedreaminfinity.voiceagent.model.Message
+import io.github.chasedreaminfinity.voiceagent.voice.AudioCaptureEngine
+import io.github.chasedreaminfinity.voiceagent.voice.LanguageDetector
 import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
 import io.github.chasedreaminfinity.voiceagent.voice.TtsEngine
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 enum class VoicePhase { IDLE, LISTENING, THINKING, SPEAKING }
@@ -33,18 +42,35 @@ data class ChatUiState(
     val partialTranscript: String = "",
     val voiceModeActive: Boolean = false,
     val voicePhase: VoicePhase = VoicePhase.IDLE,
+    val activeModel: ModelProfile = Models.current,
+    val availableModels: List<ModelProfile> = Models.all,
 )
 
 class ChatViewModel(
     application: Application,
     private val llm: LlmEngine,
     private val agent: AgentEngine,
+    private val memory: MemoryStore,
 ) : AndroidViewModel(application) {
 
     companion object {
         fun factory(app: VoiceAgentApp): ViewModelProvider.Factory = viewModelFactory {
-            initializer { ChatViewModel(app, app.llm, app.agent) }
+            initializer { ChatViewModel(app, app.llm, app.agent, app.memory) }
         }
+        const val PREFS = "voice_agent"
+        const val PREF_ACTIVE_MODEL = "active_model_file"
+
+        // Shown in the user-side bubble while AgentEngine.run(audio) pass-1
+        // (transcribe) is in flight. Replaced by the onTranscript callback as
+        // soon as pass-1 completes; replaced by VOICE_FALLBACK in the catch
+        // path if the transcribe stream itself threw.
+        private const val VOICE_PLACEHOLDER = "🎙️ …"
+        private const val VOICE_FALLBACK = "[voice message]"
+        // Hold streamed assistant tokens out of TTS for this long (or until the
+        // transcript callback fires, whichever first) so the user-side bubble
+        // has a chance to update before the assistant starts speaking back.
+        private const val TTS_GATE_MS = 500L
+        private const val TAG = "ChatViewModel"
     }
 
     private val _state = MutableStateFlow(
@@ -60,8 +86,21 @@ class ChatViewModel(
     private val speech = SpeechEngine(getApplication())
     private var speechReady = false
 
+    // Voice-conversation mode bypasses Android STT and feeds raw PCM directly
+    // into Gemma's audio modality. Lazy-init mirrors `speechReady` so the
+    // ONNX VAD model + AudioRecord aren't allocated for users who never
+    // toggle voice mode.
+    private var audioCapture: AudioCaptureEngine? = null
+    private var audioCaptureReady = false
+
     private var tts: TtsEngine? = null
     private var ttsReady = false
+
+    private val languageDetector = LanguageDetector()
+    // BCP-47 tag for the language we believe the conversation is currently in.
+    // Drives EXTRA_LANGUAGE on the next startListening() call. Updated whenever
+    // ML Kit identifies a language on either a transcript or the model's reply.
+    @Volatile private var currentLanguage: String = Locale.getDefault().toLanguageTag()
 
     init {
         // Auto-load the model on app start so the chat UI is usable immediately
@@ -89,14 +128,97 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * Switch the active LLM. Persists the choice, closes the current engine,
+     * updates [Models.current], and re-initializes against the new model file.
+     * Clears chat messages + history because cross-model context isn't safe to
+     * carry (different chat templates, different KV cache geometries).
+     */
+    fun switchModel(profile: ModelProfile) {
+        if (profile.fileName == _state.value.activeModel.fileName) return
+
+        // End the current session first so the in-flight episode gets summarized
+        // by the *current* model before we tear it down.
+        val sessionId = memory.currentSession()
+        val historySnapshot = history.toList()
+        history.clear()
+        llm.resetConversation()
+
+        val newPath = getApplication<Application>().getExternalFilesDir(null)?.absolutePath +
+            "/${profile.fileName}"
+
+        _state.update {
+            it.copy(
+                messages = emptyList(),
+                isLoading = true,
+                modelReady = false,
+                error = null,
+                modelPath = newPath,
+                activeModel = profile,
+            )
+        }
+
+        viewModelScope.launch {
+            // Best-effort summarize-and-end with the OUTGOING model before switching.
+            if (sessionId != null) {
+                withContext(Dispatchers.IO) {
+                    EpisodeSummarizer.summarizeAndPersist(llm, memory, sessionId, historySnapshot)
+                    memory.endSession()
+                }
+            }
+
+            try {
+                if (!java.io.File(newPath).exists()) {
+                    error("Model file not found: $newPath. Push it via `adb push <file>.litertlm /sdcard/Android/data/${getApplication<Application>().packageName}/files/`.")
+                }
+                withContext(Dispatchers.IO) {
+                    llm.close()
+                    Models.current = profile
+                    llm.initialize(newPath)
+                }
+                persistActiveModel(profile)
+                _state.update { it.copy(isLoading = false, modelReady = true) }
+            } catch (e: Exception) {
+                _state.update { it.copy(isLoading = false, error = e.message) }
+            }
+        }
+    }
+
+    private fun persistActiveModel(profile: ModelProfile) {
+        getApplication<Application>()
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_ACTIVE_MODEL, profile.fileName)
+            .apply()
+    }
+
     fun clearMessages() {
+        val sessionId = memory.currentSession()
+        val historySnapshot = history.toList()
         history.clear()
         llm.resetConversation()
         _state.update { it.copy(messages = emptyList()) }
+
+        // Best-effort summarize-and-end on chat clear. Runs on IO so the UI
+        // returns to the empty state immediately; the summary just shows up
+        // in the [Recent conversations] block of the next session.
+        if (sessionId != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                EpisodeSummarizer.summarizeAndPersist(llm, memory, sessionId, historySnapshot)
+                memory.endSession()
+            }
+        }
     }
 
     fun sendMessage(text: String) {
         if (text.isBlank() || !llm.isReady) return
+
+        // Lazy session start on first message so users who open the app and
+        // bounce don't leave empty episode rows. startSession is suspending
+        // (mutex) but the call is cheap; runBlocking on Main is fine.
+        if (memory.currentSession() == null) {
+            runBlocking { memory.startSession() }
+        }
 
         val userMsg = Message(role = Message.Role.USER, text = text)
         val assistantMsg = Message(role = Message.Role.ASSISTANT, text = "")
@@ -124,6 +246,14 @@ class ChatViewModel(
                             val sentences = TtsEngine.extractSentences(ttsSb)
                             if (sentences.isNotEmpty()) {
                                 if (_state.value.voicePhase == VoicePhase.THINKING) {
+                                    // First sentence available — detect the model's reply
+                                    // language and align TTS before queuing speech. Also
+                                    // update currentLanguage so the next mic open
+                                    // matches even if the user switched languages.
+                                    languageDetector.detect(sentences.first())?.let { tag ->
+                                        tts?.setLanguage(Locale.forLanguageTag(tag))
+                                        currentLanguage = tag
+                                    }
                                     _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
                                 }
                                 sentences.forEach { tts?.speak(it, isLast = false) }
@@ -144,12 +274,24 @@ class ChatViewModel(
                     // and onError to the completion callback, so the state machine
                     // wouldn't hang — but " " keeps the semantics clean.
                     val tail = ttsSb.toString().trim()
+                    // Safety net: if streaming never produced a sentence
+                    // boundary (very short reply, or just one CJK clause
+                    // without a terminator), LID + setLanguageTag never
+                    // fired and TTS would speak with the previous locale.
+                    // Detect now from the full reply before queuing the tail.
+                    if (_state.value.voicePhase == VoicePhase.THINKING && tail.isNotEmpty()) {
+                        languageDetector.detect(tail)?.let { tag ->
+                            tts?.setLanguageTag(tag)
+                            currentLanguage = tag
+                        }
+                    }
                     tts?.speak(if (tail.isEmpty()) " " else tail, isLast = true)
                     if (_state.value.voicePhase == VoicePhase.THINKING) {
                         _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
                     }
                 }
             } catch (e: Exception) {
+                Log.e(TAG, "sendMessage stream failed", e)
                 _state.update { s ->
                     val updated = s.messages.toMutableList().also {
                         it[it.lastIndex] = assistantMsg.copy(text = "[Error: ${e.message}]")
@@ -158,7 +300,7 @@ class ChatViewModel(
                 }
                 if (_state.value.voiceModeActive) {
                     _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
-                    startRecording()
+                    startVoiceCapture()
                 }
             }
             _state.update { it.copy(isLoading = false) }
@@ -175,22 +317,28 @@ class ChatViewModel(
                     return@launch
                 }
                 // onDone fires on the TTS internal thread — bounce to Main before
-                // touching SpeechRecognizer (CLAUDE.md TTS-thread gotcha).
+                // re-arming the mic (state-flow updates are thread-safe but the
+                // half-duplex sequencing is clearer when it lives on Main).
                 engine.setOnDone {
                     viewModelScope.launch(Dispatchers.Main) { onSpeakingFinished() }
                 }
                 tts = engine
                 ttsReady = true
             }
+            // SpeechRecognizer (push-to-talk) and AudioRecord (voice mode) both
+            // hold the mic exclusively. Stop the recognizer before opening
+            // AudioRecord so the handoff is clean.
+            speech.stopListening()
             _state.update {
                 it.copy(voiceModeActive = true, voicePhase = VoicePhase.LISTENING)
             }
-            startRecording()
+            startVoiceCapture()
         }
     }
 
     fun exitVoiceMode() {
         tts?.stop()
+        audioCapture?.stop()
         speech.stopListening()
         _state.update {
             it.copy(
@@ -205,7 +353,177 @@ class ChatViewModel(
     private fun onSpeakingFinished() {
         if (!_state.value.voiceModeActive) return
         _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
-        startRecording()
+        startVoiceCapture()
+    }
+
+    /**
+     * Voice-conversation mode capture. Lazy-creates [AudioCaptureEngine] +
+     * subscribes to its event flow once; subsequent calls just re-arm the
+     * existing engine. Endpointing is owned by Silero VAD inside
+     * AudioCaptureEngine — we just react to [AudioCaptureEngine.AudioCaptureEvent.Final].
+     */
+    private fun startVoiceCapture() {
+        if (!audioCaptureReady) {
+            val engine = AudioCaptureEngine(getApplication())
+            audioCapture = engine
+            audioCaptureReady = true
+            viewModelScope.launch {
+                engine.events.collect { event ->
+                    when (event) {
+                        is AudioCaptureEngine.AudioCaptureEvent.Started ->
+                            _state.update { it.copy(isRecording = true, partialTranscript = "") }
+                        is AudioCaptureEngine.AudioCaptureEvent.Final -> {
+                            _state.update { it.copy(isRecording = false) }
+                            Log.d(TAG, "captured pcm bytes=${event.pcm.size}")
+                            if (event.pcm.isNotEmpty()) sendAudioMessage(event.pcm)
+                        }
+                        is AudioCaptureEngine.AudioCaptureEvent.Error -> {
+                            Log.w(TAG, "Capture error: ${event.message}")
+                            _state.update {
+                                it.copy(
+                                    isRecording = false,
+                                    error = "Voice capture error: ${event.message}",
+                                )
+                            }
+                            exitVoiceMode()
+                        }
+                    }
+                }
+            }
+        }
+        audioCapture?.start()
+    }
+
+    /**
+     * Audio-input turn. The user-side bubble starts as a placeholder and is
+     * replaced by Gemma's pass-1 transcription via the [AgentEngine.run] audio
+     * overload's [onTranscript] callback. Streamed assistant tokens are held
+     * out of TTS until the transcript callback fires (or a 500 ms grace
+     * period elapses) to minimize the UI race where TTS starts speaking
+     * before the user can see what they said.
+     */
+    private fun sendAudioMessage(audioBytes: ByteArray) {
+        if (!llm.isReady) return
+        if (memory.currentSession() == null) {
+            runBlocking { memory.startSession() }
+        }
+
+        val userMsg = Message(role = Message.Role.USER, text = VOICE_PLACEHOLDER)
+        val assistantMsg = Message(role = Message.Role.ASSISTANT, text = "")
+        _state.update {
+            it.copy(
+                messages = it.messages + userMsg + assistantMsg,
+                isLoading = true,
+                voicePhase = VoicePhase.THINKING,
+            )
+        }
+
+        val capturedTranscript = AtomicReference<String?>(null)
+        val streamStartMs = System.currentTimeMillis()
+
+        viewModelScope.launch {
+            val visibleSb = StringBuilder()
+            val ttsSb = StringBuilder()
+            var ttsUnlocked = false
+            try {
+                withContext(Dispatchers.IO) {
+                    agent.run(audioBytes, history.toList()) { transcript ->
+                        Log.d(TAG, "transcript: '${transcript.take(80)}'")
+                        capturedTranscript.set(transcript)
+                        // Tool callbacks fire on a worker thread.
+                        // MutableStateFlow.update is thread-safe; the message
+                        // list is replaced atomically.
+                        _state.update { s ->
+                            val msgs = s.messages.toMutableList()
+                            // USER bubble is the second-to-last entry we just
+                            // inserted (ASSISTANT is at lastIndex). Find by
+                            // role + placeholder match to avoid nudging an
+                            // older bubble if the user clears mid-turn.
+                            val userIdx = msgs.indexOfLast {
+                                it.role == Message.Role.USER && it.text == VOICE_PLACEHOLDER
+                            }
+                            if (userIdx >= 0) {
+                                msgs[userIdx] = msgs[userIdx].copy(text = transcript)
+                            }
+                            s.copy(messages = msgs)
+                        }
+                    }.collect { token ->
+                        visibleSb.append(token)
+                        if (_state.value.voiceModeActive) {
+                            ttsSb.append(token)
+                            if (!ttsUnlocked) {
+                                ttsUnlocked = capturedTranscript.get() != null ||
+                                    (System.currentTimeMillis() - streamStartMs > TTS_GATE_MS)
+                            }
+                            if (ttsUnlocked) {
+                                val sentences = TtsEngine.extractSentences(ttsSb)
+                                if (sentences.isNotEmpty()) {
+                                    if (_state.value.voicePhase == VoicePhase.THINKING) {
+                                        languageDetector.detect(sentences.first())?.let { tag ->
+                                            tts?.setLanguageTag(tag)
+                                            currentLanguage = tag
+                                        }
+                                        _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
+                                    }
+                                    sentences.forEach { tts?.speak(it, isLast = false) }
+                                }
+                            }
+                        }
+                        _state.update { s ->
+                            val updated = s.messages.toMutableList().also {
+                                it[it.lastIndex] = assistantMsg.copy(text = visibleSb.toString())
+                            }
+                            s.copy(messages = updated)
+                        }
+                    }
+                }
+
+                Log.d(TAG, "stream done. visibleLen=${visibleSb.length}")
+                // AgentEngine.run(audio) guarantees onTranscript fires before
+                // the reply pass starts (with "[unintelligible audio]" if the
+                // transcribe stream produced nothing), so capturedTranscript
+                // is non-null on the success path.
+                history.add((capturedTranscript.get() ?: VOICE_FALLBACK) to visibleSb.toString())
+
+                if (_state.value.voiceModeActive) {
+                    val tail = ttsSb.toString().trim()
+                    // Safety net: if streaming never produced a sentence
+                    // boundary (very short reply, or just one CJK clause
+                    // without a terminator), LID + setLanguageTag never
+                    // fired and TTS would speak with the previous locale.
+                    // Detect now from the full reply before queuing the tail.
+                    if (_state.value.voicePhase == VoicePhase.THINKING && tail.isNotEmpty()) {
+                        languageDetector.detect(tail)?.let { tag ->
+                            tts?.setLanguageTag(tag)
+                            currentLanguage = tag
+                        }
+                    }
+                    tts?.speak(if (tail.isEmpty()) " " else tail, isLast = true)
+                    if (_state.value.voicePhase == VoicePhase.THINKING) {
+                        _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "sendAudioMessage stream failed", e)
+                _state.update { s ->
+                    val msgs = s.messages.toMutableList()
+                    // If the transcribe pass failed before onTranscript fired,
+                    // the USER bubble is still the placeholder glyph — collapse
+                    // it so the chat thread isn't permanently confusing.
+                    val userIdx = msgs.indexOfLast {
+                        it.role == Message.Role.USER && it.text == VOICE_PLACEHOLDER
+                    }
+                    if (userIdx >= 0) msgs[userIdx] = msgs[userIdx].copy(text = VOICE_FALLBACK)
+                    msgs[msgs.lastIndex] = assistantMsg.copy(text = "[Error: ${e.message}]")
+                    s.copy(messages = msgs)
+                }
+                if (_state.value.voiceModeActive) {
+                    _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
+                    startVoiceCapture()
+                }
+            }
+            _state.update { it.copy(isLoading = false) }
+        }
     }
 
     fun startRecording() {
@@ -221,27 +539,26 @@ class ChatViewModel(
                             is SpeechEngine.SpeechEvent.Final -> {
                                 val transcript = event.text
                                 _state.update { it.copy(isRecording = false, partialTranscript = "") }
-                                if (transcript.isNotBlank()) sendMessage(transcript)
+                                if (transcript.isNotBlank()) {
+                                    // Run LID off the transcript so the *next* mic open
+                                    // uses the right EXTRA_LANGUAGE. Doesn't block sendMessage.
+                                    viewModelScope.launch {
+                                        languageDetector.detect(transcript)?.let { currentLanguage = it }
+                                    }
+                                    sendMessage(transcript)
+                                }
                             }
                             is SpeechEngine.SpeechEvent.Error -> {
                                 _state.update { it.copy(isRecording = false, partialTranscript = "") }
-                                if (_state.value.voiceModeActive) {
-                                    when (event.code) {
-                                        SpeechRecognizer.ERROR_NO_MATCH,
-                                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                                            startRecording()
-                                        else -> {
-                                            _state.update { it.copy(error = "Voice error (code ${event.code})") }
-                                            exitVoiceMode()
-                                        }
-                                    }
-                                }
+                                // startRecording() is only invoked from push-to-talk
+                                // text mode now; voice-conversation mode runs through
+                                // AudioCaptureEngine and never enters this branch.
                             }
                         }
                     }
                 }
             }
-            speech.startListening()
+            speech.startListening(currentLanguage)
             _state.update { it.copy(isRecording = true, partialTranscript = "") }
         }
     }
@@ -252,8 +569,15 @@ class ChatViewModel(
     }
 
     override fun onCleared() {
+        // Mark the open session ended (no summarization on app teardown — llm
+        // is closing below, and we don't have a long-lived scope to await a
+        // summarization call. The episode row keeps endedAt=null which
+        // recentEpisodes() filters out, so it won't pollute future retrieval.
+        runBlocking { memory.endSession() }
+        languageDetector.close()
         tts?.shutdown()
         speech.destroy()
+        audioCapture?.release()
         llm.close()
     }
 }

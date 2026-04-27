@@ -57,11 +57,18 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    fun startListening() {
+    /**
+     * Open the mic for one utterance. [language] is a BCP-47 tag (e.g. "en",
+     * "fr", "zh-Hans"); when null, the recognizer uses the device's system
+     * language. ChatViewModel passes the language identified from the
+     * previous transcript so cross-language conversations stay coherent.
+     */
+    fun startListening(language: String? = null) {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            if (language != null) putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
         }
         recognizer?.startListening(intent)
     }

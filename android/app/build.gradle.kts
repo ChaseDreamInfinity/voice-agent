@@ -96,6 +96,9 @@ dependencies {
     // VAD — Silero variant only; YAMNet sub-artifact pulls in TFLite (libtask_audio_jni.so) which is not 16 KB-aligned
     implementation(libs.android.vad.silero)
 
+    // ML Kit Language ID — bundled on-device model (~3 MB), no Play Services dependency
+    implementation(libs.mlkit.language.id)
+
     // Serialization & coroutines
     implementation(libs.kotlinx.serialization)
     implementation(libs.kotlinx.coroutines)

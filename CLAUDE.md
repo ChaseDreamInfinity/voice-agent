@@ -50,47 +50,57 @@ find ~/.gradle/wrapper/dists/gradle-8.13-bin -name "gradle" -type f
 
 ## Model File Setup
 
-The model (~2.4 GB) is not bundled in the APK. Push it to the device before first run:
+Models are not bundled in the APK. Push the active model to the device before first run. The default model is Gemma 4 E4B (~3.4 GB on disk; E2B is ~2.4 GB):
 
 ```bash
-adb push gemma-4-E2B-it.litertlm /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/
+adb push gemma-4-E4B-it.litertlm /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/
 ```
 
-`ChatViewModel` initializes the path from `getExternalFilesDir(null)/gemma-4-E2B-it.litertlm`.
+E2B is also supported; push it to the same directory if you want to use it via the in-app model picker. `VoiceAgentApp` restores the last-picked model from `SharedPreferences`; `ChatViewModel` derives the path from `getExternalFilesDir(null)/<fileName>`.
 
 ## Architecture
 
-**"Half-cascade" on-device voice agent:** STT and TTS use Android OS APIs (may phone home), the LLM runs fully on-device via LiteRT-LM.
+**Hybrid on-device voice agent.** Voice-conversation mode is fully on-device: audio goes directly into Gemma's multimodal input, no cloud STT. Push-to-talk text mode still uses Android `SpeechRecognizer` (which may phone home). TTS is Android `TextToSpeech` in both modes.
 
 ### Data Flow
 
-Target architecture (full Phase 2):
-```
-Mic → VAD (Silero) → SpeechEngine (Android SpeechRecognizer)
-    → AgentEngine (Gemma 4 E2B tool loop) → TtsEngine (Android TextToSpeech)
-```
+**Push-to-talk (default):** mic button → `SpeechEngine` (Android `SpeechRecognizer`) → `AgentEngine.run(text, …)` → text bubble (silent reply).
 
-**Currently wired** (in `ChatViewModel`):
-- **Push-to-talk** (default): mic button → `SpeechEngine` → `AgentEngine` → text bubble (silent reply).
-- **Voice-conversation mode** (toggle via the voice-conversation button next to the mic): same capture path, but the streamed reply is fed sentence-by-sentence into `TtsEngine.speak(...)`, and `UtteranceProgressListener.onDone` re-arms `SpeechEngine.startListening()` automatically. The mic stays paused while TTS is playing — half-duplex gating prevents the speaker→mic feedback loop. No barge-in (interruption requires Phase-D AEC work, see "Out of scope" below). UI shows a pill above the input row with the current phase: Listening / Thinking / Speaking. The `android-vad` Silero dependency is on the classpath but no `VadProcessor.kt` wrapper has landed yet. There is no separate `VoiceViewModel` / `VoiceScreen`; both modes live in the chat surface.
+**Voice-conversation mode:** `AudioCaptureEngine` (`AudioRecord` 16 kHz mono PCM_16BIT) → `VadProcessor` (Silero, FRAME_SIZE_512) → `AgentEngine.run(audioBytes, …)` → two-pass transcribe + reply → `TtsEngine` (Android `TextToSpeech`) → `onDone` re-arms `AudioCaptureEngine`.
+
+Both modes live in `ChatViewModel` / `ChatScreen`. No separate `VoiceViewModel` / `VoiceScreen`. UI shows a phase pill: Listening / Thinking / Speaking. Half-duplex gating prevents speaker→mic feedback: `AudioCaptureEngine.start()` is only called while `voicePhase == LISTENING`. No barge-in (Phase D work).
+
+**Multilingual** (automatic): the first sentence of every model reply is run through ML Kit on-device Language ID; `TtsEngine.setLanguageTag(tag)` aligns the TTS voice before sentences are queued. In push-to-talk mode the LID tag also drives `EXTRA_LANGUAGE` on the next `SpeechRecognizer.startListening()` call. In voice-conversation mode language is determined from Gemma's transcript output, not from STT. First-launch defaults to `Locale.getDefault()`.
 
 ### Layer responsibilities
 
 **`engine/`** — LLM and agent logic; no Android UI dependencies
 - `ModelProfile` / `Models.current`: **single point of truth for everything model-specific** — file name, KV-cache budget, sampler defaults. Swap models by editing `Models.current` (see "Switching the underlying model" below). The model's chat template (turn delimiters, tool-call wire format) lives inside the `.litertlm` weights and is applied internally by the SDK; no app-side template is needed.
-- `LlmEngine`: thin wrapper around `com.google.ai.edge.litertlm`. Holds a single `Engine` and `Conversation`. Reads `maxNumTokens` and sampler config from the active `ModelProfile`. `initialize()` mmaps the model file (< 1 s); GPU shader compilation is deferred to the first `generateStream()` call (can take 30–90 s). `generateStream(userInput, history, systemInstruction, tools)` resets the `Conversation` per call and creates a fresh one with `automaticToolCalling = true`, so the SDK invokes registered `@Tool` methods natively.
-- `AgentEngine`: thin orchestrator over `LlmEngine`. Owns the assistant's system instruction and the registered `ToolSet`; delegates streaming + tool dispatch to the SDK. Returns a `Flow<String>` of visible text tokens (tool calls fire silently inside the SDK).
+- `LlmEngine`: thin wrapper around `com.google.ai.edge.litertlm`. Holds a single `Engine` and `Conversation`. Reads `maxNumTokens` and sampler config from the active `ModelProfile`. `initialize()` mmaps the model file (< 1 s); GPU shader compilation is deferred to the first `generateStream()` call (can take 30–90 s). `generateStream(userInput, history, systemInstruction, tools)` resets the `Conversation` per call and creates a fresh one with `automaticToolCalling = true`. Audio overload: `generateStream(audioBytes, …)` wraps raw 16-bit LE mono 16 kHz PCM in a 44-byte WAV/RIFF header before passing as `Content.AudioBytes` — the SDK's miniaudio decoder requires a container format, not raw PCM. `EngineConfig.audioBackend = Backend.CPU()` is set explicitly; leaving it at the SDK default causes SIGSEGV in the engine worker at audio prefill.
+- `AgentEngine`: thin orchestrator over `LlmEngine`. Owns the base system instruction and the registered `ToolSet`s (`BuiltinTools` + `MemoryTools`); delegates streaming + tool dispatch to the SDK. Composes the per-turn system instruction by concatenating the base instruction, memory-tool guidance, and the current memory context (built just-in-time via `MemoryStore.buildContext()`). Returns a `Flow<String>` of visible text tokens. Audio-input overload `run(audioBytes, history, onTranscript)` is **two-pass**: (1) `transcribe(audio)` — no tools, no history, transcribe-only system instruction; collected output is the verbatim transcript, passed to `onTranscript` to fill the user-side bubble. (2) `run(transcript, history)` — normal text turn with full tools and history. Two-pass replaced the earlier single-pass design (audio + a `TranscriptionTools` tool set registered) which was unreliable when the model dropped the tool call; that design has been deleted.
 
 **`voice/`** — Audio pipeline; all Android APIs, no LLM dependency
-- `SpeechEngine`: wraps Android `SpeechRecognizer` (must be created on main thread). Emits `SpeechEvent.Partial`, `SpeechEvent.Final`, `SpeechEvent.Error` via a `SharedFlow`.
-- `TtsEngine`: wraps Android `TextToSpeech`. `speak(chunk, isLast)` queues sentences; the `onDone` callback fires after the utterance marked `isLast`. Static `extractSentences(buffer)` splits a `StringBuilder` at `.`, `!`, `?` boundaries for low-latency streaming.
+- `AudioCaptureEngine`: opens `AudioRecord` (16 kHz mono PCM_16BIT, `VOICE_RECOGNITION` source). Emits `AudioCaptureEvent.Started`, `AudioCaptureEvent.Final` (raw PCM, no header), `AudioCaptureEvent.Error`. Endpoints via `VadProcessor` — exits the capture loop when VAD transitions speech→silence or when the `MAX_UTTERANCE_SECONDS` cap is hit. Checks `RECORD_AUDIO` permission before opening `AudioRecord`; emits `Error` if denied. `start()` is idempotent; runs on `Dispatchers.IO` via its own `CoroutineScope`.
+- `VadProcessor`: thin wrapper over `android-vad` Silero (`VadSilero`). Frame size locked at `FRAME_SIZE_512` (512 samples = 32 ms at 16 kHz). `isSpeech(frame: ShortArray): Boolean` returns the internally debounced result.
+- `SpeechEngine`: wraps Android `SpeechRecognizer` (must be created on main thread). Used only in push-to-talk text mode. Emits `SpeechEvent.Partial`, `SpeechEvent.Final`, `SpeechEvent.Error`. `startListening(language: String? = null)` accepts a BCP-47 tag; when null, falls back to the device system language.
+- `TtsEngine`: wraps Android `TextToSpeech`. `speak(chunk, isLast)` queues sentences; `onDone` fires after the utterance marked `isLast`. Static `extractSentences(buffer)` splits a `StringBuilder` at ASCII `.!?` and CJK `。！？` boundaries for low-latency streaming. `setLanguage(locale): Boolean` switches the TTS voice. `setLanguageTag(tag): Boolean` normalizes ML Kit's bare `"zh"` → `Locale.SIMPLIFIED_CHINESE` before calling `setLanguage` (Android TTS doesn't resolve a voice for region-less `zh`).
+- `LanguageDetector`: wraps ML Kit on-device Language Identification (`com.google.mlkit:language-id`, ~3 MB bundled, no Play Services dep). `suspend fun detect(text): String?` returns BCP-47 or null for blank/undetermined/failure.
 
 **`ui/`** — MVVM, Compose, no direct engine/voice dependency beyond ViewModels
-- `ChatViewModel` / `ChatScreen`: text chat + push-to-talk voice input + voice-conversation mode (toggle-driven, hands-free; assistant speaks via `TtsEngine` and the mic auto-re-arms after `onDone`). Auto-loads the model on init (no manual load panel). The chat surface is the only screen — there is no separate `VoiceViewModel` / `VoiceScreen`. Voice-mode state is tracked by `voiceModeActive: Boolean` and `voicePhase: VoicePhase {IDLE, LISTENING, THINKING, SPEAKING}` on `ChatUiState`. Half-duplex gating prevents speaker→mic feedback: while `voicePhase != LISTENING`, `SpeechEngine.startListening()` is never called.
+- `ChatViewModel` / `ChatScreen`: text chat + push-to-talk voice input + voice-conversation mode (toggle-driven, hands-free; `AudioCaptureEngine` captures audio, `AgentEngine.run(audioBytes, …)` transcribes + replies, `TtsEngine` speaks the reply, `onDone` re-arms capture). Auto-loads the model on init (no manual load panel). Voice-mode state is `voiceModeActive: Boolean` and `voicePhase: VoicePhase {IDLE, LISTENING, THINKING, SPEAKING}` on `ChatUiState`. Half-duplex: while `voicePhase != LISTENING`, `AudioCaptureEngine.start()` is never called.
 
 **`tools/BuiltinTools`** — Implements `com.google.ai.edge.litertlm.ToolSet`. Tool methods are declared as `@Tool`-annotated Kotlin methods (`getCurrentTime`, `calculate`, `navigateTo`) with `@ToolParam`-annotated parameters; the SDK auto-converts camelCase to snake_case and surfaces the descriptions to the model. Constructor takes a nullable `Context` — production passes the Application (needed by `navigateTo` to fire a Maps intent); JVM unit tests pass nothing and intent-firing tools no-op gracefully.
 
-**`VoiceAgentApp`** — Manual DI. Constructs `LlmEngine`, `BuiltinTools(this)`, and `AgentEngine(llm, BuiltinTools(this))`. ViewModels pull singletons via `app.llm` / `app.agent`.
+**`tools/MemoryTools`** — Second `ToolSet`. `@Tool` methods `rememberFact(key, value, category)`, `forgetFact(key)`, `noteThis(key, value)` are how the model writes to the tiered memory store *during* a normal turn. We deliberately do not run a second post-turn LLM extraction pass (which is what the Python reference at `Workspace/Agent/agent-starter` does) — that would double Gemma's per-turn inference cost on-device. Tool-based extraction is also more transparent: the user sees what got remembered because it was a visible tool call.
+
+**`memory/`** — Three-tier memory store, adapted from `Workspace/Agent/agent-starter/memory`.
+- `MemoryStore`: orchestrator. Tier 1 = semantic facts (durable, key-indexed, category-tagged) persisted in `<filesDir>/memory/facts.json`. Tier 2 = episodes (one per chat session, with summary + start/end timestamps) in `episodes.json`. Tier 3 = working notes (in-process `MutableMap<String,String>`, cleared on `startSession()`). Exposes `buildContext()` that formats all three tiers into the prompt block injected by `AgentEngine`.
+- `JsonStore`: atomic file IO via `kotlinx.serialization` — every write is a full rewrite to `name.json.tmp` then `renameTo(name.json)`. Designed for hundreds of facts / dozens of episodes; swap to Room without touching callers if data grows.
+- `EpisodeSummarizer`: at session end (chat clear), runs a one-shot `LlmEngine.generateStream(...)` with a "summarize the conversation" prompt and writes the result back via `MemoryStore.setSessionSummary(...)`. Tools are passed `emptyList()` so the model can't recursively call `rememberFact` during summarization. MVP scope writes only `summary` (not `topics` / `tasks_completed` — those fields stay empty).
+- **Retrieval**: pure recency. `recentEpisodes(limit=3)` returns the last N completed-and-summarized episodes excluding the current session. No neural embeddings or BM25 in v1; ONNX-based semantic search is a clean follow-up (the ONNX runtime is already on classpath via `android-vad`).
+- **No barge-in for memory writes either**: `MemoryTools` methods bridge the SDK's synchronous tool dispatch to `MemoryStore`'s suspend functions via `runBlocking`. The internal mutex keeps tier writes safe under concurrent invocation.
+
+**`VoiceAgentApp`** — Manual DI. Constructs `LlmEngine`, `MemoryStore(this)`, `BuiltinTools(this)`, `MemoryTools(memory)`, and `AgentEngine(llm, listOf(builtinTools, memoryTools), memory)`. ViewModels pull singletons via `app.llm` / `app.agent` / `app.memory`.
 
 ### Prompt format and tool calling
 
@@ -100,17 +110,17 @@ Tool calls are dispatched by the SDK via `automaticToolCalling = true` in `Conve
 
 ### Switching the underlying model
 
-Gemma 4 E2B is the v1 model, but the runtime is model-agnostic. To swap:
+`Models.current` defaults to `GEMMA_4_E4B`. E4B is measurably better than E2B at the two-pass audio transcription contract and at language matching when the conversation switches languages mid-thread. E2B is kept in `Models.all` for comparison. The runtime is model-agnostic. To add a new profile:
 
-1. Add a new `ModelProfile` constant in `engine/ModelProfile.kt` (e.g. `Models.GEMMA_4_1B = ModelProfile(displayName = "...", fileName = "...", maxTokens = ...)`) and change `Models.current` to point at it. The chat template is already encoded in the `.litertlm` weights — no app-side template change needed.
+1. Add a new `ModelProfile` constant in `engine/ModelProfile.kt` (e.g. `Models.GEMMA_4_1B = ModelProfile(displayName = "...", fileName = "...", maxTokens = ...)`) and add it to `Models.all`. Change `Models.current` to point at it, or let the user pick it via the in-app model picker. The chat template is already encoded in the `.litertlm` weights — no app-side template change needed.
 
 2. Push the new model file to the device sandbox: `adb push <new-file>.litertlm /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/`.
 
-3. Test on a Snapdragon device — Gemma's `per_layer_embedder` arch only worked with `Backend.GPU()` (OpenCL). A different model architecture may unlock `Backend.GpuArtisan` (Vulkan), which would broaden device support.
+3. Test on a Snapdragon device — the `per_layer_embedder` arch used by Gemma 4 only works with `Backend.GPU()` (OpenCL). A different model architecture may unlock `Backend.GpuArtisan` (Vulkan), which would broaden device support.
 
-4. If tool calling stops working after a swap, the new model may not be function-call-trained (e.g. generic instruction-tuned vs. a function-tuned variant like FunctionGemma). Verify with the device smoke tests; consider a function-tuned variant.
+4. If audio input stops working after a swap, verify the new model supports multimodal (audio) input. If tool calling stops working, verify the model is function-call-trained.
 
-The model swap is **not user-facing** — there's no in-app picker. End users get whichever model the build was assembled with.
+The model picker is in-app; `Models.current` is persisted via `SharedPreferences` so the user's choice survives restarts.
 
 ## Key Constraints
 
@@ -118,9 +128,9 @@ The model swap is **not user-facing** — there's no in-app picker. End users ge
 
 **All LLM inference must run on `Dispatchers.IO`** — `Engine.initialize()` and `conversation.sendMessageAsync().collect` are blocking JNI calls. Running on `Dispatchers.Main` causes ANR/crash.
 
-**Backend selection for Snapdragon** — Use `Backend.GPU()` (OpenCL path), which works on Snapdragon 8 Elite (S26+) **provided** the manifest declares `<uses-native-library android:name="libOpenCL.so" android:required="false"/>` inside `<application>` — this grants the app access to `/vendor/lib64/libOpenCL.so` via the nativeloader namespace. Without this declaration, `Backend.GPU()` fails with "Can not find OpenCL library on this device". `Backend.GpuArtisan()` (Vulkan/WebGPU) is rejected immediately for the `per_layer_embedder` architecture used by `gemma-4-E2B-it.litertlm`. `Backend.NPU()` requires `libLiteRtRuntimeDispatch_QnnHtp.so` not shipped in the AAR — causes a ~6 s startup timeout. Use `maxNumTokens=4000` (model's KV budget; 1024 is too small and causes tensor allocation failures on prefill).
+**Backend selection for Snapdragon** — Use `Backend.GPU()` (OpenCL path), which works on Snapdragon 8 Elite (S26+) **provided** the manifest declares `<uses-native-library android:name="libOpenCL.so" android:required="false"/>` inside `<application>` — this grants the app access to `/vendor/lib64/libOpenCL.so` via the nativeloader namespace. Without this declaration, `Backend.GPU()` fails with "Can not find OpenCL library on this device". `Backend.GpuArtisan()` (Vulkan/WebGPU) is rejected immediately for the `per_layer_embedder` architecture used by Gemma 4 E4B. `Backend.NPU()` requires `libLiteRtRuntimeDispatch_QnnHtp.so` not shipped in the AAR — causes a ~6 s startup timeout. `EngineConfig.audioBackend = Backend.CPU()` must be set explicitly for the audio encoder — the SDK default causes SIGSEGV at audio prefill. Use `maxNumTokens=4000` (model's KV budget; 1024 is too small and causes tensor allocation failures on prefill).
 
-**16 KB page-size alignment** — Android 16 enforces 16 KB page alignment for native libs. `jniLibs { useLegacyPackaging = true }` in `android/app/build.gradle.kts` extracts `.so` files to disk at install time so the runtime loader can map them — that's why the app installs and runs on the S26+ today. **But `adb install` still warns**, and Google Play upload (Nov 2025+ for Android 15+ targets) hard-rejects APKs whose `.so` files weren't *linked* with `-Wl,-z,max-page-size=16384`. Today we ship `android-vad 2.0.1`, which bundles unaligned `libonnxruntime.so`, `libonnxruntime4j_jni.so`, `libvad_jni.so`. **Fix at Phase D:** bump to `android-vad ≥ 2.0.10` (July 2025 release explicitly added 16 KB alignment for both Silero and WebRTC models). The bump also requires writing the `voice/VadProcessor.kt` wrapper against the new builder API (2.0.7 removed `setContinuousSpeechListener`, moved `Model` / `SampleRate` / `Mode` packages, deleted `VadListener`).
+**16 KB page-size alignment** — Android 16 enforces 16 KB page alignment for native libs. `jniLibs { useLegacyPackaging = true }` in `android/app/build.gradle.kts` extracts `.so` files to disk at install time so the runtime loader can map them. **`adb install` still warns** and Google Play upload (Nov 2025+ for Android 15+ targets) hard-rejects APKs whose `.so` files weren't *linked* with `-Wl,-z,max-page-size=16384`. We now ship `android-vad 2.0.10`, which added 16 KB alignment for both Silero and WebRTC models. Whether the litertlm AAR's own `.so` files are fully compliant should be verified before a Play Store submission.
 
 **`SpeechEngine` must be constructed on the main thread** — call `createOnMainThread()` inside `withContext(Dispatchers.Main)`.
 
@@ -128,13 +138,22 @@ The model swap is **not user-facing** — there's no in-app picker. End users ge
 
 **`TextToSpeech.speak("")` fires `onError`, not `onDone`** — passing an empty string to `tts.speak()` with `isLast=true` causes the utterance progress listener to call `onError` instead of `onDone`. `TtsEngine` routes both `onDone` and `onError` to the same `completeIfLast` path as belt-and-braces (so the state machine no longer hangs), but `tts.speak("")` is still treated as an empty-tail anti-pattern in `ChatViewModel.sendMessage` — pass `" "` (single space) instead when the buffer is drained.
 
-**Voice-conversation mode is half-duplex (no barge-in)** — the user cannot interrupt TTS by speaking. `SpeechRecognizer` is paused while TTS plays and only re-armed via the `onDone` callback. True duplex would require owning a custom `AudioRecord(VOICE_COMMUNICATION)` capture path with `AcousticEchoCanceler`, which is Phase D work (tracked alongside the `android-vad 2.0.10` bump and `VadProcessor.kt`). Until then: keep responses concise (already encoded in the system instruction).
+**Voice-conversation mode is half-duplex (no barge-in)** — the user cannot interrupt TTS by speaking. `AudioCaptureEngine` is stopped while TTS plays and only re-armed via the `onDone` callback. True duplex would require `AcousticEchoCanceler` on the `AudioRecord` capture path — Phase D work. Until then: keep responses concise (already encoded in the system instruction).
+
+**Memory writes use `runBlocking` from `MemoryTools`** — the LiteRT-LM SDK invokes `@Tool` methods synchronously on a worker thread (no suspending overload). `MemoryTools` therefore wraps `MemoryStore.upsertFact(...)` etc. in `runBlocking { ... }`. This is acceptable because (a) the call site is already off the main thread, (b) the suspend functions only contend on a per-instance `Mutex` for tier-write atomicity, and (c) actual I/O is a single small JSON file rewrite (microseconds at this data scale). Do NOT call `MemoryStore` suspend functions from `Dispatchers.Main` directly.
+
+**Memory persistence is unencrypted under `<filesDir>/memory/`** — `facts.json` and `episodes.json` contain whatever the model decided to remember about the user. The Android Manifest sets `allowBackup="false"` so this content isn't auto-uploaded via Auto Backup, but on a rooted device the files are readable. Don't store secrets in memory; treat it like the conversation transcript itself.
+
+**Language identification is text-based, not audio** — In push-to-talk mode, ML Kit LID runs on the `SpeechRecognizer` transcript, so the first turn uses `Locale.getDefault()` for STT. In voice-conversation mode, language is inferred from Gemma's transcript output (pass 1), not from audio directly — the transcript is always available before TTS starts, so LID never fires on an empty string. In both modes, TTS locale is updated from the model's first reply sentence each turn. If first-turn push-to-talk mistranscription becomes a complaint, a `PREF_LAST_LANGUAGE` persistence hook is a one-line addition.
 
 **Chat input must lift with IME without resizing the conversation pane** — Samsung One UI's IME animation on S26+ causes a visible "jump up then down" of the conversation when the parent `Column` uses `imePadding()`. The validated layout in `ChatScreen` is: `Box(fillMaxSize)` stacking the message list and the input, with the input as a `Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))` overlay and the `LazyColumn` carrying ~88.dp bottom contentPadding so the latest message clears the floating input. Manifest stays on `windowSoftInputMode="adjustNothing"`. Do NOT apply `imePadding()` to the parent column.
 
 ## Testing
 
-JVM unit tests, no emulator required:
+JVM unit tests (54 total), no emulator required:
 - `AgentEngineTest`: covers AgentEngine ↔ LlmEngine wiring (plain response, history forwarded, system instruction supplied) via a `CapturingLlm` subclass. Tool dispatch itself is owned by the SDK now and is exercised on-device, not in JVM tests.
-- `TtsEngineTest`: covers `TtsEngine.extractSentences()` sentence-splitting edge cases.
-- `ArithmeticParserTest` + `BuiltinToolsTest` (in `tools/`): the parser tests cover precedence, associativity, parens, unary minus, error paths; the tool tests invoke `BuiltinTools().getCurrentTime()` / `calculate(...)` directly and assert the returned `Map<String, *>` shape.
+- `LlmEngineTest`: verifies the 44-byte WAV/RIFF header written by `LlmEngine.pcm16ToWav` — field values, byte-rate scaling with channel count, and payload placement.
+- `TtsEngineTest`: covers `TtsEngine.extractSentences()` sentence-splitting edge cases, including CJK terminators.
+- `BuiltinToolsTest` (in `tools/`): invokes `BuiltinTools().getCurrentTime()` / `calculate(...)` directly and asserts the returned `Map<String, *>` shape. Arithmetic parser edge cases (precedence, associativity, parens, unary minus, error paths) are embedded here.
+- `MemoryStoreTest`: tier CRUD + persistence round-trips + `buildContext()` formatting. Uses `TemporaryFolder` to give each test a fresh storage dir; this is why `MemoryStore` exposes an internal `(File)` constructor alongside the public `(Context)` one.
+- `MemoryToolsTest`: covers `rememberFact` / `forgetFact` / `noteThis` happy paths plus key normalization (lowercase + trim) and unknown-category fallback to `OTHER`. The `runBlocking` in the tool methods means tests can call them directly without `runTest`.

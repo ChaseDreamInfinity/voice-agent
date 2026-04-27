@@ -11,13 +11,19 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ToolProvider
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 open class LlmEngine(
     private val context: Context?,
-    private val model: ModelProfile = Models.current,
 ) {
+    // Read the active profile lazily on every access. ChatViewModel.switchModel
+    // updates Models.current and then calls close()+initialize(); the engine
+    // picks up the new profile without needing re-injection.
+    private val model: ModelProfile get() = Models.current
+
 
     private var engine: Engine? = null
     private var conversation: Conversation? = null
@@ -28,14 +34,21 @@ open class LlmEngine(
         engine?.close()
         // Backend.GPU() = OpenCL path via Qualcomm's libOpenCL.so (granted by
         // <uses-native-library> in the manifest). Backend.GpuArtisan (Vulkan/WebGPU)
-        // is rejected for the per_layer_embedder architecture used by Gemma 4 E2B.
+        // is rejected for the per_layer_embedder architecture used by Gemma 4.
         // Backend.NPU requires libLiteRtRuntimeDispatch_QnnHtp.so which isn't shipped
         // in the AAR. CPU is blocked by a LiteRT-LM 0.10.2 DYNAMIC_UPDATE_SLICE bug.
-        // maxNumTokens comes from the active ModelProfile (e.g. 4000 for Gemma 4 E2B,
-        // matches its KV budget; too-small values cause tensor allocation failures on
-        // prefill). cacheDir=null for external storage paths.
+        // maxNumTokens comes from the active ModelProfile (4000 for both Gemma 4
+        // E2B and E4B, matching their KV budget; too-small values cause tensor
+        // allocation failures on prefill). cacheDir=null for external storage paths.
+        //
+        // audioBackend = CPU: Gemma 4's audio encoder is a small Conformer-class
+        // model; running it on CPU avoids another OpenCL shader-compile pass and
+        // sidesteps the trunk-vs-encoder GPU-memory-share question. Setting this
+        // explicitly is required — leaving it at the SDK default crashes the
+        // engine worker with SIGSEGV at audio prefill (null deref in liblitertlm_jni).
         engine = Engine(
             EngineConfig(modelPath = modelPath, backend = Backend.GPU(),
+                audioBackend = Backend.CPU(),
                 maxNumTokens = model.maxTokens, cacheDir = null)
         ).also { it.initialize() }
     }
@@ -58,9 +71,75 @@ open class LlmEngine(
         systemInstruction: String? = null,
         tools: List<ToolProvider> = emptyList(),
     ): Flow<String> {
+        val conv = newConversation(history, systemInstruction, tools)
+        return conv.sendMessageAsync(userInput).map { it.visibleText() }
+    }
+
+    /**
+     * Audio-input overload: streams tokens in response to raw 16-bit LE mono
+     * 16 kHz PCM ([audioBytes], no WAV header) captured by AudioCaptureEngine.
+     *
+     * The SDK feeds [Content.AudioBytes] through `miniaudio` for decoding,
+     * which expects a container format it can sniff (WAV/OGG/MP3/FLAC) — not
+     * raw PCM. We wrap the PCM in a 44-byte WAV (RIFF) header here so
+     * AudioCaptureEngine can stay format-agnostic. Tools are dispatched the
+     * same way as in the text overload.
+     */
+    open fun generateStream(
+        audioBytes: ByteArray,
+        history: List<Pair<String, String>> = emptyList(),
+        systemInstruction: String? = null,
+        tools: List<ToolProvider> = emptyList(),
+    ): Flow<String> {
+        val conv = newConversation(history, systemInstruction, tools)
+        val wav = pcm16ToWav(audioBytes, sampleRate = 16000, channels = 1)
+        return conv.sendMessageAsync(Contents.of(Content.AudioBytes(wav)))
+            .map { it.visibleText() }
+    }
+
+    companion object {
+        /**
+         * Wrap raw 16-bit signed LE PCM in a 44-byte WAV/RIFF header. Gemma 4's
+         * audio modality is decoded via `miniaudio` inside the SDK, which sniffs
+         * by container header — raw PCM produces "Failed to initialize miniaudio
+         * decoder, error code: -10". WAV is the simplest container miniaudio
+         * accepts; 44 bytes of overhead per utterance is negligible.
+         *
+         * `internal` so the unit test in the same Gradle module can verify the
+         * header bytes; not part of any public API contract.
+         */
+        internal fun pcm16ToWav(pcm: ByteArray, sampleRate: Int, channels: Int): ByteArray {
+            val bitsPerSample = 16
+            val byteRate = sampleRate * channels * bitsPerSample / 8
+            val blockAlign = channels * bitsPerSample / 8
+            val dataSize = pcm.size
+            val out = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+            out.put("RIFF".toByteArray(Charsets.US_ASCII))
+            out.putInt(36 + dataSize)
+            out.put("WAVE".toByteArray(Charsets.US_ASCII))
+            out.put("fmt ".toByteArray(Charsets.US_ASCII))
+            out.putInt(16)              // PCM fmt chunk size
+            out.putShort(1)             // audioFormat = 1 (PCM)
+            out.putShort(channels.toShort())
+            out.putInt(sampleRate)
+            out.putInt(byteRate)
+            out.putShort(blockAlign.toShort())
+            out.putShort(bitsPerSample.toShort())
+            out.put("data".toByteArray(Charsets.US_ASCII))
+            out.putInt(dataSize)
+            out.put(pcm)
+            return out.array()
+        }
+    }
+
+    private fun newConversation(
+        history: List<Pair<String, String>>,
+        systemInstruction: String?,
+        tools: List<ToolProvider>,
+    ): Conversation {
         val eng = checkNotNull(engine) { "LlmEngine.initialize() must be called first" }
         conversation?.close()
-        conversation = eng.createConversation(
+        return eng.createConversation(
             ConversationConfig(
                 systemInstruction = systemInstruction?.let { Contents.of(it) },
                 initialMessages = history.flatMap { (u, a) ->
@@ -74,13 +153,12 @@ open class LlmEngine(
                     temperature = model.sampler.temperature,
                 ),
             )
-        )
-        return conversation!!.sendMessageAsync(userInput).map { msg ->
-            msg.contents.contents
-                .filterIsInstance<Content.Text>()
-                .joinToString("") { it.text }
-        }
+        ).also { conversation = it }
     }
+
+    private fun Message.visibleText(): String = contents.contents
+        .filterIsInstance<Content.Text>()
+        .joinToString("") { it.text }
 
     fun resetConversation() {
         conversation?.close()
