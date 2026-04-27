@@ -52,10 +52,18 @@ class RoutingTtsEngineTest {
         }
     }
 
-    private fun newRouter(systemInit: Boolean = true, kokoroInit: Boolean = true): Triple<RoutingTtsEngine, FakeTts, FakeTts> {
+    private fun newRouter(
+        systemInit: Boolean = true,
+        kokoroInit: Boolean = true,
+        kokoroEnabled: Boolean = true,
+    ): Triple<RoutingTtsEngine, FakeTts, FakeTts> {
         val sys = FakeTts(initResult = systemInit)
         val kok = FakeTts(initResult = kokoroInit)
-        return Triple(RoutingTtsEngine(sys, kok), sys, kok)
+        // Tests default to kokoroEnabled = true so the existing routing
+        // assertions exercise both engines. The production default is
+        // false (see RoutingTtsEngine.KOKORO_ENABLED). The two
+        // "feature flag" tests below explicitly pass kokoroEnabled = false.
+        return Triple(RoutingTtsEngine(sys, kok, kokoroEnabled = kokoroEnabled), sys, kok)
     }
 
     @Test
@@ -188,6 +196,30 @@ class RoutingTtsEngineTest {
         // (the system fallback) so we don't hang the voice state machine.
         router.speak("hi", isLast = true)
         assertEquals(1, sys.speakCalls.size)
+        assertTrue(kok.speakCalls.isEmpty())
+    }
+
+    // ------------------------ feature flag ------------------------
+
+    @Test
+    fun `kokoro init is skipped when feature flag is disabled`() = runBlocking {
+        val (router, sys, kok) = newRouter(kokoroEnabled = false)
+        assertTrue(router.initialize())
+        assertEquals(1, sys.initCalls)
+        // Kokoro's initialize() must not be called — saves the ~1 s
+        // warm-up cost when the flag is off.
+        assertEquals(0, kok.initCalls)
+    }
+
+    @Test
+    fun `english routes to system when feature flag is disabled`() = runBlocking {
+        val (router, sys, kok) = newRouter(kokoroEnabled = false)
+        router.initialize()
+        router.setLanguageTag("en")
+        router.speak("hello", isLast = true)
+        // English routing must fall through to system TTS — the flag
+        // suppresses every Kokoro path.
+        assertEquals(listOf("hello" to true), sys.speakCalls)
         assertTrue(kok.speakCalls.isEmpty())
     }
 }

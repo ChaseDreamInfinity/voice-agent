@@ -1,6 +1,6 @@
 # Voice Agent
 
-On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS defaults to Android `TextToSpeech` and opts in to on-device [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) for English when the model files are pushed to the device (see below). Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
+On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS uses Android `TextToSpeech` for every locale; an on-device [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) English path is wired up but currently feature-flagged off (`RoutingTtsEngine.KOKORO_ENABLED = false`) while the pipeline is iterated on for accuracy / latency / pause. Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
 > **Status:** early. Push-to-talk, text chat, and a hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies) work end-to-end on a Snapdragon 8 Elite. Barge-in during the THINKING phase works; mid-TTS interrupt is currently disabled (Samsung+Snapdragon AEC doesn't suppress echo reliably — mic is stopped during SPEAKING and re-armed after a 300 ms settling window). iOS port is deferred.
 
@@ -65,9 +65,9 @@ adb push encoder_export/tokenizer.json \
 
 The encoder loads lazily on first use; restart the app after pushing. New `rememberFact` writes get embedded automatically; existing facts (including the JSON-migrated ones) are backfilled in the background once the encoder is loaded.
 
-### Push the Kokoro English voice (optional, swaps in a higher-quality English TTS)
+### Push the Kokoro English voice (optional, currently feature-flagged off)
 
-By default English TTS goes through Android `TextToSpeech` (the same system voice used for every other language). Pushing Kokoro-82M opts the English path over to an on-device ONNX voice model — runs fully on-device, no cloud. CJK and other non-English locales continue to use system TTS regardless.
+The on-device Kokoro path is wired up but disabled by default — set `RoutingTtsEngine.KOKORO_ENABLED = true` in `voice/RoutingTtsEngine.kt` to re-enable. With the flag off, English routes to Android `TextToSpeech` like every other locale and the Kokoro init (model load + warm-up) is skipped entirely. With the flag on, pushing Kokoro-82M opts the English path over to an on-device ONNX voice model — runs fully on-device, no cloud. CJK and other non-English locales continue to use system TTS regardless of the flag.
 
 ```bash
 # Kokoro acoustic model (~86 MB) and one voice from onnx-community/Kokoro-82M-v1.0-ONNX

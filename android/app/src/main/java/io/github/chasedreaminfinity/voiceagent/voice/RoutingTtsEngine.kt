@@ -11,23 +11,33 @@ import kotlinx.coroutines.coroutineScope
  * [KokoroTtsEngine] (on-device Kokoro ONNX) per-locale, per turn.
  *
  * Routing rule: English (`en*`) → Kokoro **when [KokoroTtsEngine.initialize]
- * succeeds**; otherwise (and for every non-English tag) → System TTS.
- * The decision is locked at first-sentence LID time inside ChatViewModel —
- * mid-stream language flips aren't handled because ML Kit LID is
- * empirically stable over a multi-sentence reply.
+ * succeeds AND the [KOKORO_ENABLED] feature flag is true**; otherwise (and
+ * for every non-English tag) → System TTS. The decision is locked at
+ * first-sentence LID time inside ChatViewModel — mid-stream language
+ * flips aren't handled because ML Kit LID is empirically stable over a
+ * multi-sentence reply.
  *
  * `setOnDone` is forwarded to **both** children so whichever one ends up
  * playing the final utterance can fire the same mic-re-arm callback. The
  * inactive engine never receives any speak calls and so never fires it.
+ *
+ * **Feature flag**: [KOKORO_ENABLED] is currently `false` while the
+ * Kokoro pipeline is being iterated on for accuracy / latency / pause.
+ * When disabled, [KokoroTtsEngine.initialize] is **never called** — no
+ * model load, no warm-up, no AudioTrack — so flipping the flag costs
+ * nothing on the system-TTS path. Set [KOKORO_ENABLED] to `true` to
+ * test the on-device path on a build.
  */
 class RoutingTtsEngine(
     private val systemTts: TtsEngineApi,
     private val kokoroTts: TtsEngineApi,
+    private val kokoroEnabled: Boolean = KOKORO_ENABLED,
 ) : TtsEngineApi {
 
-    constructor(context: Context) : this(
+    constructor(context: Context, kokoroEnabled: Boolean = KOKORO_ENABLED) : this(
         systemTts = SystemTtsEngine(context),
         kokoroTts = KokoroTtsEngine(context),
+        kokoroEnabled = kokoroEnabled,
     )
 
     @Volatile private var active: TtsEngineApi = systemTts
@@ -39,16 +49,22 @@ class RoutingTtsEngine(
      * system engine came up (Kokoro is opt-in via adb-pushed files; its
      * absence is normal). The system path is the fallback floor — if it
      * fails, the device has no usable TTS and the routing layer reports
-     * that to the caller.
+     * that to the caller. When [kokoroEnabled] is false, Kokoro init is
+     * skipped entirely so the ~1 s warm-up cost is not paid.
      */
     override suspend fun initialize(): Boolean = coroutineScope {
         val sysJob = async { systemTts.initialize() }
-        val kokoroJob = async { kokoroTts.initialize() }
         systemAvailable = sysJob.await()
-        kokoroAvailable = kokoroJob.await()
+        kokoroAvailable = if (kokoroEnabled) {
+            async { kokoroTts.initialize() }.await()
+        } else {
+            Log.i(TAG, "Kokoro disabled by feature flag; using system TTS for English")
+            false
+        }
         Log.i(
             TAG,
-            "router init: system=$systemAvailable, kokoro=$kokoroAvailable",
+            "router init: system=$systemAvailable, kokoro=$kokoroAvailable" +
+                if (!kokoroEnabled) " (kokoro flag off)" else "",
         )
         systemAvailable
     }
@@ -86,5 +102,18 @@ class RoutingTtsEngine(
 
     companion object {
         private const val TAG = "RoutingTtsEngine"
+
+        /**
+         * Compile-time feature flag for the Kokoro on-device English TTS
+         * path. `false` = English routes to [SystemTtsEngine] like every
+         * other locale; Kokoro init is skipped entirely. `true` = English
+         * routes to [KokoroTtsEngine] when its model files are present
+         * on the device.
+         *
+         * Default `false` while the Kokoro pipeline is being iterated on
+         * for accuracy / latency / inter-chunk pause behavior. Flip to
+         * `true` to test the on-device path on a development build.
+         */
+        const val KOKORO_ENABLED: Boolean = false
     }
 }
