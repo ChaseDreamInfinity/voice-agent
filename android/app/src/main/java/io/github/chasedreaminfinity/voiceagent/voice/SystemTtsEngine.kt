@@ -2,6 +2,7 @@ package io.github.chasedreaminfinity.voiceagent.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,6 +24,18 @@ class SystemTtsEngine(private val context: Context) : TtsEngineApi {
     private var tts: TextToSpeech? = null
     private var onDoneCallback: (() -> Unit)? = null
     private val lastUtteranceId = "LAST"
+
+    // TTS_VOLUME = 0.7 ducks the speaker output to ~70% of system volume.
+    // Why: at full output the Snapdragon HAL's voice-comm AGC pulls the mic
+    // gain down to compensate, and the user's normal-volume voice ends up
+    // sub-threshold for VAD — making mid-TTS barge-in only fire when the
+    // user nearly shouts. Quieter TTS keeps AGC docile and improves SNR
+    // for the user's voice on the capture side. 0.7 is loud enough at
+    // arm's length on the bottom speaker; tune lower if barge-in still
+    // requires raised voice in the field.
+    private val speakParams = Bundle().apply {
+        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, TTS_VOLUME)
+    }
 
     // Set true by stop() so the completion callback (which fires via onError
     // on a stopped utterance) doesn't re-arm the mic during a barge-in.
@@ -134,7 +147,7 @@ class SystemTtsEngine(private val context: Context) : TtsEngineApi {
         // so the next normal turn's onDone fires the mic re-arm.
         if (isLast) suppressOnDone = false
         val id = if (isLast) lastUtteranceId else UUID.randomUUID().toString()
-        tts?.speak(chunk, TextToSpeech.QUEUE_ADD, null, id)
+        tts?.speak(chunk, TextToSpeech.QUEUE_ADD, speakParams, id)
     }
 
     /**
@@ -156,5 +169,12 @@ class SystemTtsEngine(private val context: Context) : TtsEngineApi {
     override fun shutdown() {
         tts?.shutdown()
         tts = null
+    }
+
+    companion object {
+        // See KDoc on `speakParams` for the rationale. Constant lives here
+        // so a future tuning pass can sweep one literal rather than search
+        // for a magic number inside an `apply` block.
+        private const val TTS_VOLUME = 0.7f
     }
 }

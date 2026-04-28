@@ -82,6 +82,19 @@ class ChatViewModel(
         // Wait this long after TTS reports done before reopening the mic.
         // Bounded settling window for room reverb / speaker tail buffer.
         private const val POST_TTS_SETTLING_MS = 300L
+        // Master toggle for mid-TTS barge-in. When true the mic stays open
+        // through SPEAKING and a sustained user utterance interrupts the
+        // assistant; when false the legacy half-duplex behavior is in
+        // effect (mic stopped during SPEAKING, re-armed after settling).
+        // Flip to false if the Snapdragon hardware AEC turns out to leak
+        // enough TTS through to trigger spurious barge-ins on this device.
+        private const val BARGE_IN_DURING_SPEAKING = true
+        // After SpeechStart fires during SPEAKING, wait this long and
+        // re-check VAD's speech state before triggering barge-in. Filters
+        // brief TTS-leakage spikes that cross the VAD threshold without
+        // sustaining. Effective SPEAKING-phase barge-in latency is
+        // VadProcessor's internal speech-debounce (250 ms) + this window.
+        private const val BARGE_IN_CONFIRM_MS = 200L
         private const val TAG = "ChatViewModel"
     }
 
@@ -468,15 +481,14 @@ class ChatViewModel(
     private fun onSpeakingFinished() {
         if (!_state.value.voiceModeActive) return
         _state.update { it.copy(voicePhase = VoicePhase.LISTENING) }
-        // Re-arm the mic AFTER a settling window so the room echo from
-        // the just-played TTS has time to fade. Without the delay, the
-        // Silero VAD picks up residual reverb (or the speaker's tail
-        // buffer) as user speech and fires a turn with garbage audio
-        // — visible in the chat as a cascade of "[unintelligible audio]"
-        // bubbles. Half-duplex during SPEAKING (capture is stopped via
-        // [enterSpeaking], see below) is the cleanest fallback while
-        // the platform AEC isn't pairing TTS playback with the mic
-        // capture path on this Samsung+Snapdragon combo.
+        // With BARGE_IN_DURING_SPEAKING the mic stayed open through TTS
+        // and there's nothing to re-arm. Under the legacy half-duplex
+        // path we still wait POST_TTS_SETTLING_MS for room echo / speaker
+        // tail to fade before reopening — without the delay the Silero
+        // VAD picks up residual reverb as user speech and fires a turn
+        // with garbage audio (visible historically as a cascade of
+        // "[unintelligible audio]" bubbles).
+        if (BARGE_IN_DURING_SPEAKING) return
         viewModelScope.launch {
             delay(POST_TTS_SETTLING_MS)
             if (_state.value.voiceModeActive && _state.value.voicePhase == VoicePhase.LISTENING) {
@@ -486,18 +498,16 @@ class ChatViewModel(
     }
 
     /**
-     * Transition to SPEAKING and stop the mic. The platform AEC isn't
-     * cancelling TTS reliably (Samsung TTS + Snapdragon HAL combo),
-     * so we go half-duplex: pause capture while the assistant plays
-     * its reply, restart with a settling window in [onSpeakingFinished].
-     * User can no longer barge in mid-TTS — they wait for the assistant
-     * to finish (responses are kept short by the voice-mode system
-     * instruction). THINKING-phase barge-in is unaffected; the mic is
-     * still open before TTS starts, so a real interrupt is detectable.
+     * Transition to SPEAKING. With [BARGE_IN_DURING_SPEAKING] enabled the
+     * mic stays open through the assistant's reply so a sustained user
+     * utterance can interrupt — see [handleSpeechStart]'s confirm-window
+     * path for how false positives from residual TTS echo are filtered.
+     * With the flag off the engine reverts to half-duplex: mic stops
+     * here, restarts in [onSpeakingFinished] after a settling window.
      */
     private fun enterSpeaking() {
         if (_state.value.voicePhase != VoicePhase.SPEAKING) {
-            audioCapture?.stop()
+            if (!BARGE_IN_DURING_SPEAKING) audioCapture?.stop()
         }
         _state.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
     }
@@ -523,14 +533,26 @@ class ChatViewModel(
                         is AudioCaptureEngine.AudioCaptureEvent.SpeechStart ->
                             handleSpeechStart()
                         is AudioCaptureEngine.AudioCaptureEvent.Final -> {
-                            _state.update { it.copy(isRecording = false) }
-                            Log.d(TAG, "captured pcm bytes=${event.pcm.size}")
-                            // Capture loop is continuous — it auto-resets
-                            // per-utterance state after Final and keeps
-                            // reading, so a barge-in SpeechStart during
-                            // the next THINKING/SPEAKING is detectable
-                            // without an explicit re-arm here.
-                            if (event.pcm.isNotEmpty()) sendAudioMessage(event.pcm)
+                            // Final events that fire while we're still SPEAKING
+                            // are unsustained barge-in candidates (the user's
+                            // "speech" ended before the confirm window — most
+                            // likely TTS leakage that briefly crossed VAD's
+                            // threshold). The captured PCM is mostly echo;
+                            // dropping it avoids a turn against garbage audio.
+                            // Under half-duplex this guard is a no-op since
+                            // the mic was stopped in enterSpeaking.
+                            if (_state.value.voicePhase == VoicePhase.SPEAKING) {
+                                Log.d(TAG, "Dropping Final during SPEAKING (echo, ${event.pcm.size} bytes)")
+                            } else {
+                                _state.update { it.copy(isRecording = false) }
+                                Log.d(TAG, "captured pcm bytes=${event.pcm.size}")
+                                // Capture loop is continuous — it auto-resets
+                                // per-utterance state after Final and keeps
+                                // reading, so a barge-in SpeechStart during
+                                // the next THINKING/SPEAKING is detectable
+                                // without an explicit re-arm here.
+                                if (event.pcm.isNotEmpty()) sendAudioMessage(event.pcm)
+                            }
                         }
                         is AudioCaptureEngine.AudioCaptureEvent.Error -> {
                             Log.w(TAG, "Capture error: ${event.message}")
@@ -560,14 +582,53 @@ class ChatViewModel(
      * picks up as the next turn.
      */
     private fun handleSpeechStart() {
-        val phase = _state.value.voicePhase
-        // Only THINKING is a valid barge-in window. During SPEAKING the
-        // mic is stopped (see [enterSpeaking]) so this rarely fires —
-        // and if it does, treat it as residual echo from the prior
-        // turn's TTS and ignore it.
-        if (phase != VoicePhase.THINKING) return
-        Log.d(TAG, "Barge-in detected during $phase")
-        tts?.stop()                  // sets suppressOnDone, halts speech
+        when (val phase = _state.value.voicePhase) {
+            VoicePhase.THINKING -> {
+                // Pre-TTS: the mic has been clean (no playback) so the VAD
+                // signal is already trustworthy. Cancel immediately, no
+                // confirm window — keeps THINKING-phase barge-in latency
+                // at the VAD's internal 250 ms speech-debounce floor.
+                executeBargeIn(phase)
+            }
+            VoicePhase.SPEAKING -> {
+                // Mid-TTS: residual echo that the hardware AEC didn't
+                // catch can briefly cross VAD's threshold. Don't act on
+                // SpeechStart alone; wait BARGE_IN_CONFIRM_MS and only
+                // cancel if VAD still sees sustained speech. Real
+                // interruptions ("stop", "wait") last well past 200 ms;
+                // echo glitches typically don't.
+                if (!BARGE_IN_DURING_SPEAKING) return
+                Log.d(TAG, "Barge-in candidate during SPEAKING; confirming…")
+                viewModelScope.launch {
+                    delay(BARGE_IN_CONFIRM_MS)
+                    val stillSpeaking = _state.value.voicePhase == VoicePhase.SPEAKING
+                    val vadStillActive = audioCapture?.isCurrentlySpeechActive() == true
+                    if (stillSpeaking && vadStillActive) {
+                        executeBargeIn(VoicePhase.SPEAKING)
+                    } else {
+                        Log.d(
+                            TAG,
+                            "Barge-in dropped (phase=${_state.value.voicePhase} vad=$vadStillActive)",
+                        )
+                    }
+                }
+            }
+            else -> Unit  // LISTENING / IDLE: SpeechStart is just normal speech onset
+        }
+    }
+
+    /**
+     * Cancel the in-flight assistant turn and flip back to LISTENING.
+     * Called from both the immediate THINKING-phase path and the
+     * confirm-windowed SPEAKING-phase path of [handleSpeechStart]. The
+     * UI fixup (USER placeholder → VOICE_FALLBACK if pass 1 hadn't
+     * fired yet) is the same in both cases — the placeholder lookup
+     * naturally no-ops during SPEAKING since the transcript has
+     * already filled in the bubble by then.
+     */
+    private fun executeBargeIn(fromPhase: VoicePhase) {
+        Log.d(TAG, "Barge-in confirmed from $fromPhase")
+        tts?.stop()                  // sets suppressOnDone, halts speech, clears queue
         // Abort the SDK's native sendMessageAsync FIRST. Without this, the
         // native worker thread keeps prefilling tokens after we cancel the
         // Kotlin Job — and the next turn's newConversation() close+create
@@ -695,10 +756,17 @@ class ChatViewModel(
                                         }
                                         enterSpeaking()
                                     }
-                                    sentences.forEach { tts?.speak(it, isLast = false) }
-                                    if (!firstSpeakLogged) {
-                                        firstSpeakLogged = true
-                                        Log.d(TAG, "first_speak_ms=${System.currentTimeMillis() - streamStartMs}")
+                                    // Re-check phase after the optional THINKING→SPEAKING
+                                    // transition above. If a concurrent barge-in flipped us
+                                    // back to LISTENING (executeBargeIn fired between
+                                    // sentence-extraction and here), drop these sentences
+                                    // — speaking after tts.stop() would queue ghost audio.
+                                    if (_state.value.voicePhase == VoicePhase.SPEAKING) {
+                                        sentences.forEach { tts?.speak(it, isLast = false) }
+                                        if (!firstSpeakLogged) {
+                                            firstSpeakLogged = true
+                                            Log.d(TAG, "first_speak_ms=${System.currentTimeMillis() - streamStartMs}")
+                                        }
                                     }
                                 }
                             }
@@ -738,9 +806,14 @@ class ChatViewModel(
                             currentLanguage = tag
                         }
                     }
-                    tts?.speak(if (tail.isEmpty()) " " else tail, isLast = true)
-                    if (_state.value.voicePhase == VoicePhase.THINKING) {
-                        enterSpeaking()
+                    // Drop the tail if a barge-in already cancelled this turn:
+                    // phase would be LISTENING, and queuing another speak()
+                    // after tts.stop() would resurrect playback past the cut.
+                    if (_state.value.voicePhase != VoicePhase.LISTENING) {
+                        tts?.speak(if (tail.isEmpty()) " " else tail, isLast = true)
+                        if (_state.value.voicePhase == VoicePhase.THINKING) {
+                            enterSpeaking()
+                        }
                     }
                 }
             } catch (e: CancellationException) {

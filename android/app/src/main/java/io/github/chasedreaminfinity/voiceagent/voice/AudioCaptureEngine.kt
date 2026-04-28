@@ -6,6 +6,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
@@ -62,6 +64,22 @@ class AudioCaptureEngine(private val context: Context) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var captureJob: Job? = null
+
+    // Mirrors the read-loop's local `inSpeech` so [ChatViewModel] can re-check
+    // VAD state from another thread after its barge-in confirm window. Updated
+    // inside the loop alongside the local; reads are uncoordinated and that's
+    // fine — the worst case is a one-frame-stale answer (~32 ms), well below
+    // the BARGE_IN_CONFIRM_MS gate ChatViewModel uses against this signal.
+    @Volatile private var inSpeechVolatile = false
+
+    /**
+     * Snapshot of VAD's current speech-vs-silence verdict, exposed for
+     * ChatViewModel's mid-TTS barge-in confirm-window: when [SpeechStart]
+     * fires during SPEAKING, ChatViewModel waits and re-queries this to
+     * decide whether the candidate was sustained speech (real interrupt)
+     * vs a brief echo spike (drop).
+     */
+    fun isCurrentlySpeechActive(): Boolean = inSpeechVolatile
 
     /** Idempotent: a second [start] while already capturing is a no-op. */
     fun start() {
@@ -143,7 +161,32 @@ class AudioCaptureEngine(private val context: Context) {
                 null
             }
         } else null
-        Log.d(TAG, "AudioRecord ready, AEC=${aec != null}")
+        // Explicitly disable AGC and NS for the duration of the session.
+        // VOICE_COMMUNICATION pulls in the HAL's full voice-processing chain,
+        // and on the Snapdragon HAL the AGC+NS pair attenuates user speech
+        // hard while loud TTS plays through the speaker — Silero VAD then
+        // sees the user's normal-volume voice at sub-threshold level and
+        // doesn't fire SpeechStart unless the user nearly shouts. Disabling
+        // both at the AudioEffect tier turns off the per-session HAL chain
+        // for AGC/NS while leaving AEC intact (echo cancellation is what
+        // actually prevents TTS leakage from masquerading as speech).
+        val agc = if (AutomaticGainControl.isAvailable()) {
+            try {
+                AutomaticGainControl.create(rec.audioSessionId)?.also { it.enabled = false }
+            } catch (e: Exception) {
+                Log.w(TAG, "AutomaticGainControl attach failed: ${e.message}")
+                null
+            }
+        } else null
+        val ns = if (NoiseSuppressor.isAvailable()) {
+            try {
+                NoiseSuppressor.create(rec.audioSessionId)?.also { it.enabled = false }
+            } catch (e: Exception) {
+                Log.w(TAG, "NoiseSuppressor attach failed: ${e.message}")
+                null
+            }
+        } else null
+        Log.d(TAG, "AudioRecord ready, AEC=${aec != null} AGC_disabled=${agc != null} NS_disabled=${ns != null}")
 
         // NOTE: audio mode (MODE_IN_COMMUNICATION) and communication-device
         // routing (speaker vs earpiece) used to be set + restored here per
@@ -178,6 +221,20 @@ class AudioCaptureEngine(private val context: Context) {
             val frameBytesView = ByteBuffer.wrap(frameBytesBuf).order(ByteOrder.LITTLE_ENDIAN)
             val buffer = ByteArrayOutputStream(SAMPLE_RATE_HZ * 2 * 4) // ~4 s default
             val maxBytes = SAMPLE_RATE_HZ * 2 * MAX_UTTERANCE_SECONDS
+            // Bound the buffer's growth while we're not in speech. With mid-TTS
+            // barge-in enabled the loop stays alive across SPEAKING and would
+            // otherwise accumulate the entire TTS-playback period of frames
+            // before the next utterance, leaving Final events front-loaded
+            // with seconds of (mostly AEC'd) echo.
+            //
+            // Trim trigger threshold is 2× the cap so the trim fires at most
+            // once per PREROLL_CAP_MS of accumulated silence — without the
+            // headroom, the trim would fire on every single frame after the
+            // first overflow (each ~32 ms write would exceed the cap by 1 KB
+            // and trigger another `toByteArray()` + slice copy, ~5 MB/sec of
+            // GC churn during long TTS playback).
+            val prerollCapBytes = SAMPLE_RATE_HZ * 2 * PREROLL_CAP_MS / 1000
+            val prerollTrimThresholdBytes = prerollCapBytes * 2
 
             var inSpeech = false
             var sawSpeech = false
@@ -201,6 +258,20 @@ class AudioCaptureEngine(private val context: Context) {
                 buffer.write(frameBytesBuf, 0, n * 2)
                 totalFramesRead++
 
+                // While VAD is in silence, periodically truncate the buffer to
+                // its tail so we keep at most PREROLL_CAP_MS of pre-speech
+                // context. ByteArrayOutputStream has no front-trim, so we
+                // reset + rewrite the tail. The trim fires only after the
+                // buffer has grown to 2× the cap, then drops back to 1× —
+                // amortizes the toByteArray() + slice copy across the
+                // additional PREROLL_CAP_MS instead of once per frame.
+                if (!inSpeech && !sawSpeech && buffer.size() >= prerollTrimThresholdBytes) {
+                    val all = buffer.toByteArray()
+                    val tailStart = all.size - prerollCapBytes
+                    buffer.reset()
+                    buffer.write(all, tailStart, prerollCapBytes)
+                }
+
                 val isSpeechNow = vad.isSpeech(frame)
                 if (isSpeechNow) {
                     speechFrames++
@@ -213,6 +284,7 @@ class AudioCaptureEngine(private val context: Context) {
                     }
                     sawSpeech = true
                     inSpeech = true
+                    inSpeechVolatile = true
                 } else if (inSpeech && sawSpeech) {
                     val bytes = buffer.toByteArray()
                     Log.d(TAG, "VAD speech-end after $totalFramesRead frames ($speechFrames speech), emitting Final ${bytes.size} bytes")
@@ -223,6 +295,7 @@ class AudioCaptureEngine(private val context: Context) {
                     // start() round-trip.
                     buffer.reset()
                     inSpeech = false
+                    inSpeechVolatile = false
                     sawSpeech = false
                     speechFrames = 0
                     continue
@@ -234,6 +307,7 @@ class AudioCaptureEngine(private val context: Context) {
                     _events.trySend(AudioCaptureEvent.Final(bytes))
                     buffer.reset()
                     inSpeech = false
+                    inSpeechVolatile = false
                     sawSpeech = false
                     speechFrames = 0
                     continue
@@ -242,6 +316,8 @@ class AudioCaptureEngine(private val context: Context) {
         } finally {
             try { rec.stop() } catch (_: IllegalStateException) {}
             try { aec?.release() } catch (_: Exception) {}
+            try { agc?.release() } catch (_: Exception) {}
+            try { ns?.release() } catch (_: Exception) {}
             rec.release()
             vad.close()
             // Audio mode + communication device routing are owned at the
@@ -254,6 +330,12 @@ class AudioCaptureEngine(private val context: Context) {
     companion object {
         const val SAMPLE_RATE_HZ = 16000
         const val MAX_UTTERANCE_SECONDS = 60
+        // While VAD is in silence, retain only the last PREROLL_CAP_MS of
+        // captured audio so the eventual Final event isn't front-padded with
+        // the entire previous TTS-playback period. 500 ms is generously above
+        // VadProcessor's internal 250 ms speech-onset debounce, so the speech
+        // onset itself is never clipped; only pre-speech ambience is dropped.
+        private const val PREROLL_CAP_MS = 500
         private const val TAG = "AudioCaptureEngine"
     }
 }
