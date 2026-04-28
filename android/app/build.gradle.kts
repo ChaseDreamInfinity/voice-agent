@@ -30,9 +30,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            // PROFILE_ENABLED gates the Profiler emit paths so debug builds
+            // produce structured PROFILE.* logcat lines while release builds
+            // elide the work entirely. See engine/profiling/Profiler.kt.
+            buildConfigField("boolean", "PROFILE_ENABLED", "true")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            buildConfigField("boolean", "PROFILE_ENABLED", "false")
         }
     }
 
@@ -43,6 +50,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     androidResources {
@@ -157,6 +165,11 @@ dependencies {
     // transitive bring-in is runtime-only). Same version that android-vad
     // resolves to, so no native-lib duplication.
     implementation(libs.onnxruntime.android)
+
+    // androidx.tracing — wraps Trace.beginSection/endSection for systrace
+    // integration. Used by engine/profiling/Profiler.kt so latency wraps
+    // appear in perfetto/systrace alongside the structured Log.d lines.
+    implementation(libs.androidx.tracing.ktx)
 
     // Serialization & coroutines
     implementation(libs.kotlinx.serialization)

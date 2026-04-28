@@ -37,3 +37,10 @@ key.properties
 # Logs and crash dumps
 *.log
 hs_err_pid*.log
+
+# Profiling capture artifacts — regenerable from a fresh `adb logcat`
+# capture + `summarize.py` + `make_report.py`. Keep the dirs in tree
+# via `.gitkeep` so the layout is clear.
+scripts/profiling/out/*.csv
+scripts/profiling/out/*.md
+scripts/profiling/out/figures/

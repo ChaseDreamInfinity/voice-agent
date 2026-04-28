@@ -4,9 +4,11 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
 /**
@@ -40,7 +42,17 @@ class SystemTtsEngine(private val context: Context) : TtsEngineApi {
     // assuming onError is always delivered before stop() returns — it isn't.
     @Volatile private var suppressOnDone: Boolean = false
 
+    /**
+     * Tracks per-utterance start times so onDone/onError can emit a
+     * `tts.system.utterance` event with ms duration. Symmetric to the
+     * Kokoro per-chunk profiler line. Keyed by the utterance id we hand
+     * to TextToSpeech.speak. Concurrent because onStart fires on the TTS
+     * internal thread while speak() queues from Main.
+     */
+    private val utteranceStartNanos = ConcurrentHashMap<String, Long>()
+
     override suspend fun initialize(): Boolean = suspendCancellableCoroutine { cont ->
+        val initStartNanos = Profiler.nowNanos()
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 // Default to the device locale so first utterance matches the
@@ -66,15 +78,35 @@ class SystemTtsEngine(private val context: Context) : TtsEngineApi {
                         .build(),
                 )
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) = Unit
-                    override fun onDone(utteranceId: String?) = completeIfLast(utteranceId)
+                    override fun onStart(utteranceId: String?) {
+                        if (utteranceId != null) {
+                            utteranceStartNanos[utteranceId] = Profiler.nowNanos()
+                        }
+                    }
+                    override fun onDone(utteranceId: String?) {
+                        recordUtteranceMs(utteranceId, "ok")
+                        completeIfLast(utteranceId)
+                    }
                     // The abstract member is the deprecated single-arg form; the
                     // (utteranceId, errorCode) overload's default delegates to this one.
                     // Route errors to the same completion path so the voice state machine
                     // doesn't hang waiting for an onDone that will never come (e.g. when
                     // tts.speak("") is called — see CLAUDE.md TTS notes).
                     @Deprecated("Required override; new code reads errorCode via the 2-arg overload.")
-                    override fun onError(utteranceId: String?) = completeIfLast(utteranceId)
+                    override fun onError(utteranceId: String?) {
+                        recordUtteranceMs(utteranceId, "error")
+                        completeIfLast(utteranceId)
+                    }
+
+                    private fun recordUtteranceMs(id: String?, outcome: String) {
+                        if (id == null) return
+                        val t0 = utteranceStartNanos.remove(id) ?: return
+                        val ms = (Profiler.nowNanos() - t0) / 1_000_000
+                        Profiler.event(
+                            "tts.system.utterance",
+                            "ms=$ms outcome=$outcome last=${id == lastUtteranceId}",
+                        )
+                    }
 
                     private fun completeIfLast(id: String?) {
                         if (id != lastUtteranceId) return
@@ -89,8 +121,10 @@ class SystemTtsEngine(private val context: Context) : TtsEngineApi {
                         onDoneCallback?.invoke()
                     }
                 })
+                Profiler.mark("tts.system.initialize", initStartNanos)
                 cont.resume(true)
             } else {
+                Profiler.mark("tts.system.initialize", initStartNanos)
                 cont.resume(false)
             }
         }

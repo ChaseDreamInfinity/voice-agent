@@ -2,6 +2,7 @@ package io.github.chasedreaminfinity.voiceagent.memory
 
 import android.content.Context
 import android.util.Log
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import io.github.chasedreaminfinity.voiceagent.memory.db.AppDatabase
 import io.github.chasedreaminfinity.voiceagent.memory.db.EpisodeDao
 import io.github.chasedreaminfinity.voiceagent.memory.db.EpisodeEntity
@@ -104,17 +105,19 @@ class MemoryStore internal constructor(
         // from a background backfill or an upsertFact) does that lazily
         // on Dispatchers.IO so the constructor stays cheap.
         runBlocking {
-            migrateFromJsonIfPresent(migrationRoot)
-            facts = factDao.all().map { it.toDomain() }.toMutableList()
-            episodes = episodeDao.all().map { it.toDomain() }.toMutableList()
-            // Hydrate indexes from the BLOB columns. Rows that were never
-            // embedded (legacy JSON migrants, or rows written before the
-            // encoder was loaded) just don't appear in the index.
-            for (row in factDao.all()) {
-                row.embedding?.let { factIndex.put(row.key, it.toFloatArray()) }
-            }
-            for (row in episodeDao.all()) {
-                row.embedding?.let { episodeIndex.put(row.sessionId, it.toFloatArray()) }
+            Profiler.latency("mem.store.init") {
+                migrateFromJsonIfPresent(migrationRoot)
+                facts = factDao.all().map { it.toDomain() }.toMutableList()
+                episodes = episodeDao.all().map { it.toDomain() }.toMutableList()
+                // Hydrate indexes from the BLOB columns. Rows that were never
+                // embedded (legacy JSON migrants, or rows written before the
+                // encoder was loaded) just don't appear in the index.
+                for (row in factDao.all()) {
+                    row.embedding?.let { factIndex.put(row.key, it.toFloatArray()) }
+                }
+                for (row in episodeDao.all()) {
+                    row.embedding?.let { episodeIndex.put(row.sessionId, it.toFloatArray()) }
+                }
             }
         }
     }
@@ -133,39 +136,52 @@ class MemoryStore internal constructor(
      * write back under a fresh lock.
      */
     suspend fun ensureEmbeddingsBackfilled() {
-        val enc = encoder ?: return
+        Profiler.latency("mem.backfill") {
+            val enc = encoder ?: return@latency
 
-        // Snapshot work under the lock — short critical section.
-        data class FactWork(val key: String, val text: String)
-        data class EpisodeWork(val sessionId: String, val text: String)
-        val factWork: List<FactWork>
-        val episodeWork: List<EpisodeWork>
-        mutex.withLock {
-            factWork = factDao.all()
-                .filter { it.embedding == null }
-                .map { FactWork(it.key, "${it.key}: ${it.value}") }
-            episodeWork = episodeDao.all()
-                .filter { it.embedding == null && it.summary != null }
-                .map { EpisodeWork(it.sessionId, it.summary!!) }
-        }
-
-        // Encode lock-free.
-        val factVecs = factWork.mapNotNull { w -> enc.encode(w.text)?.let { w.key to it } }
-        val episodeVecs = episodeWork.mapNotNull { w -> enc.encode(w.text)?.let { w.sessionId to it } }
-
-        // Write back under the lock.
-        if (factVecs.isEmpty() && episodeVecs.isEmpty()) return
-        mutex.withLock {
-            for ((key, vec) in factVecs) {
-                factDao.setEmbedding(key, vec.toBlob())
-                factIndex.put(key, vec)
+            // Snapshot work under the lock — short critical section.
+            data class FactWork(val key: String, val text: String)
+            data class EpisodeWork(val sessionId: String, val text: String)
+            val factWork: List<FactWork>
+            val episodeWork: List<EpisodeWork>
+            mutex.withLock {
+                factWork = factDao.all()
+                    .filter { it.embedding == null }
+                    .map { FactWork(it.key, "${it.key}: ${it.value}") }
+                episodeWork = episodeDao.all()
+                    .filter { it.embedding == null && it.summary != null }
+                    .map { EpisodeWork(it.sessionId, it.summary!!) }
             }
-            for ((id, vec) in episodeVecs) {
-                episodeDao.setEmbedding(id, vec.toBlob())
-                episodeIndex.put(id, vec)
+
+            // Encode lock-free; per-row event so we can see the long
+            // tail of the backfill in the profiling log.
+            val factVecs = factWork.mapNotNull { w ->
+                val t0 = Profiler.nowNanos()
+                val vec = enc.encode(w.text)
+                Profiler.event("mem.backfill.encode", "ms=${(Profiler.nowNanos() - t0) / 1_000_000} kind=fact")
+                vec?.let { w.key to it }
             }
+            val episodeVecs = episodeWork.mapNotNull { w ->
+                val t0 = Profiler.nowNanos()
+                val vec = enc.encode(w.text)
+                Profiler.event("mem.backfill.encode", "ms=${(Profiler.nowNanos() - t0) / 1_000_000} kind=episode")
+                vec?.let { w.sessionId to it }
+            }
+
+            // Write back under the lock.
+            if (factVecs.isEmpty() && episodeVecs.isEmpty()) return@latency
+            mutex.withLock {
+                for ((key, vec) in factVecs) {
+                    factDao.setEmbedding(key, vec.toBlob())
+                    factIndex.put(key, vec)
+                }
+                for ((id, vec) in episodeVecs) {
+                    episodeDao.setEmbedding(id, vec.toBlob())
+                    episodeIndex.put(id, vec)
+                }
+            }
+            Log.i(TAG, "backfilled ${factVecs.size + episodeVecs.size} embeddings")
         }
-        Log.i(TAG, "backfilled ${factVecs.size + episodeVecs.size} embeddings")
     }
 
     /**
@@ -255,7 +271,7 @@ class MemoryStore internal constructor(
         tasksCompleted: List<String>,
     ) {
         // Encode the summary outside the mutex (same reasoning as upsertFact).
-        val embed = encoder?.encode(summary)
+        val embed = Profiler.latency("mem.encode.write") { encoder?.encode(summary) }
         mutex.withLock {
             val now = System.currentTimeMillis()
             episodeDao.setSummary(sessionId, summary, topics, tasksCompleted, now)
@@ -287,8 +303,10 @@ class MemoryStore internal constructor(
         // and shouldn't block other writes for hundreds of ms while it
         // tokenizes + runs the ONNX session. The mutex protects only
         // the DAO+mirror+index write.
-        val embeddingBytes = encoder?.encode("$key: $value")?.let { vec ->
-            VecPair(vec, vec.toBlob())
+        val embeddingBytes = Profiler.latency("mem.encode.write") {
+            encoder?.encode("$key: $value")?.let { vec ->
+                VecPair(vec, vec.toBlob())
+            }
         }
         mutex.withLock {
             val now = System.currentTimeMillis()
@@ -332,13 +350,15 @@ class MemoryStore internal constructor(
      * not-thread-safe; the mutex is the discipline).
      */
     suspend fun recallFacts(query: String, k: Int = DEFAULT_FACT_TOP_K): List<SemanticFact> {
-        val q = encoder?.encode(query) ?: return emptyList()
-        return mutex.withLock {
-            val hits = factIndex.topK(q, k)
-            if (hits.isEmpty()) emptyList()
-            else {
-                val byKey = facts.associateBy { it.key }
-                hits.mapNotNull { (id, _) -> byKey[id] }
+        return Profiler.latency("mem.recallFacts") {
+            val q = encoder?.encode(query) ?: return@latency emptyList()
+            mutex.withLock {
+                val hits = factIndex.topK(q, k)
+                if (hits.isEmpty()) emptyList()
+                else {
+                    val byKey = facts.associateBy { it.key }
+                    hits.mapNotNull { (id, _) -> byKey[id] }
+                }
             }
         }
     }
@@ -387,10 +407,10 @@ class MemoryStore internal constructor(
      * Each fact line is suffixed with `(age, confidence-glyph)` so the
      * model can reason about freshness — `name: Alice (today, ◆◆◆)`.
      */
-    suspend fun buildContext(query: String? = null): String? {
+    suspend fun buildContext(query: String? = null): String? = Profiler.latency("mem.buildContext") {
         val notes = workingNotes()
         val (factsToRender, episodesToRender) = pickRetrieval(query)
-        if (factsToRender.isEmpty() && episodesToRender.isEmpty() && notes.isEmpty()) return null
+        if (factsToRender.isEmpty() && episodesToRender.isEmpty() && notes.isEmpty()) return@latency null
 
         val sb = StringBuilder()
         if (factsToRender.isNotEmpty()) {
@@ -430,7 +450,7 @@ class MemoryStore internal constructor(
 
         sb.append("\n[End of memory]")
         val rendered = sb.toString()
-        return if (rendered.length <= MAX_CONTEXT_CHARS) rendered
+        if (rendered.length <= MAX_CONTEXT_CHARS) rendered
         else rendered.take(MAX_CONTEXT_CHARS) + "\n[memory truncated]"
     }
 
@@ -443,12 +463,12 @@ class MemoryStore internal constructor(
      * Logs the cosine hits at DEBUG so a contributor can verify
      * retrieval per turn via `adb logcat -s MemoryStore`.
      */
-    private suspend fun pickRetrieval(query: String?): Pair<List<SemanticFact>, List<Episode>> {
+    private suspend fun pickRetrieval(query: String?): Pair<List<SemanticFact>, List<Episode>> = Profiler.latency("mem.pickRetrieval") {
         if (query.isNullOrBlank() || encoder == null || factIndex.isEmpty()) {
-            return facts.toList() to recentEpisodes()
+            return@latency facts.toList() to recentEpisodes()
         }
         val qVec = encoder.encode(query)
-            ?: return facts.toList() to recentEpisodes()
+            ?: return@latency facts.toList() to recentEpisodes()
 
         // Index lookup + mirror reads under the mutex — see EmbeddingIndex
         // KDoc for the contract.
@@ -479,7 +499,7 @@ class MemoryStore internal constructor(
                     "episodes=${episodeHits.joinToString(",") { "${it.first.take(8)}=%.2f".format(it.second) }}",
             )
         }
-        return pickedFacts to pickedEpisodes
+        pickedFacts to pickedEpisodes
     }
 
     private fun formatAge(updatedAt: Long): String {

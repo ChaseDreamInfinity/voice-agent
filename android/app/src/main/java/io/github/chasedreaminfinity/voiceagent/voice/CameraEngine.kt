@@ -18,11 +18,14 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.ProfileContext
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
@@ -88,6 +91,7 @@ class CameraEngine(private val context: Context) {
         lastOnError = onError
 
         val future = ProcessCameraProvider.getInstance(context)
+        val bindStartNanos = Profiler.nowNanos()
         future.addListener({
             try {
                 val provider = future.get()
@@ -124,6 +128,10 @@ class CameraEngine(private val context: Context) {
                 cameraProvider = provider
                 imageCapture = capture
                 Log.d(TAG, "CameraEngine bound (front=${isFront()}, minimize-latency)")
+                Profiler.mark("camera.bind", bindStartNanos)
+                // Profiler anchor #5 of seven: camera bound — captures
+                // the resident set after CameraX use cases attached.
+                ProfileContext.appScope?.launch { Profiler.memSnapshot("camera.bound") }
             } catch (e: Exception) {
                 Log.w(TAG, "CameraEngine bind failed", e)
                 onError("Camera bind failed: ${e.message}")
@@ -198,7 +206,7 @@ class CameraEngine(private val context: Context) {
      * balance — more frames help marginally but the 150–300 ms per
      * `takePicture` adds up.
      */
-    suspend fun captureBest(n: Int = 2): ByteArray? {
+    suspend fun captureBest(n: Int = 2): ByteArray? = Profiler.latency("camera.captureBest") {
         var best: ByteArray? = null
         var bestSharpness = -1.0
         repeat(n) { i ->
@@ -213,7 +221,11 @@ class CameraEngine(private val context: Context) {
             // captures; takePicture latency itself adds another ~150-300 ms.
             if (i < n - 1) delay(80)
         }
-        return best
+        Profiler.event(
+            "camera.captureBest.done",
+            "n=$n bytes=${best?.size ?: 0} sharpness=${"%.1f".format(bestSharpness)}",
+        )
+        best
     }
 
     fun release() {

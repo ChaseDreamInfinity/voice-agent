@@ -1,0 +1,76 @@
+{
+  "facts": [
+    {"key": "name", "value": "Avery", "category": "DEMOGRAPHICS", "confidence": 0.95},
+    {"key": "occupation", "value": "Software engineer", "category": "DEMOGRAPHICS", "confidence": 0.9},
+    {"key": "employer", "value": "Helio Robotics", "category": "DEMOGRAPHICS", "confidence": 0.85},
+    {"key": "city", "value": "Lisbon", "category": "DEMOGRAPHICS", "confidence": 0.85},
+    {"key": "country", "value": "Portugal", "category": "DEMOGRAPHICS", "confidence": 0.95},
+    {"key": "timezone", "value": "Europe/Lisbon", "category": "DEMOGRAPHICS", "confidence": 0.95},
+    {"key": "languages", "value": "English, Portuguese, Spanish (basic)", "category": "DEMOGRAPHICS", "confidence": 0.9},
+    {"key": "spouse", "value": "Jordan", "category": "RELATIONSHIPS", "confidence": 0.9},
+    {"key": "children", "value": "Two — twin daughters age 6", "category": "RELATIONSHIPS", "confidence": 0.85},
+    {"key": "pet", "value": "Border collie named Tess", "category": "RELATIONSHIPS", "confidence": 0.8},
+    {"key": "favorite_food", "value": "Thai green curry", "category": "PREFERENCES", "confidence": 0.85},
+    {"key": "least_favorite_food", "value": "Olives", "category": "PREFERENCES", "confidence": 0.7},
+    {"key": "morning_routine", "value": "Coffee, then thirty-minute walk before standup", "category": "PREFERENCES", "confidence": 0.7},
+    {"key": "preferred_news_source", "value": "Long-form newsletters over social feeds", "category": "PREFERENCES", "confidence": 0.7},
+    {"key": "answer_style", "value": "Concise, direct, skip the preamble", "category": "PREFERENCES", "confidence": 0.95},
+    {"key": "preferred_units", "value": "Metric for distances, Celsius for temperature", "category": "PREFERENCES", "confidence": 0.9},
+    {"key": "exercise", "value": "Climbing two evenings a week, trail running on weekends", "category": "PREFERENCES", "confidence": 0.7},
+    {"key": "music", "value": "Ambient electronic for focus, jazz for cooking", "category": "PREFERENCES", "confidence": 0.7},
+    {"key": "reading", "value": "Currently reading 'The Idea of the Brain'", "category": "PREFERENCES", "confidence": 0.7},
+    {"key": "sleep_target", "value": "Lights out by 23:00, up at 06:30", "category": "PREFERENCES", "confidence": 0.6},
+    {"key": "current_project", "value": "Voice agent for Snapdragon devices", "category": "PROJECTS", "confidence": 0.95},
+    {"key": "secondary_project", "value": "Open-source memory library for on-device LLMs", "category": "PROJECTS", "confidence": 0.7},
+    {"key": "recent_milestone", "value": "Shipped on-device English TTS prototype, then feature-flagged off pending accuracy work", "category": "PROJECTS", "confidence": 0.85},
+    {"key": "team_size", "value": "Five engineers including me", "category": "PROJECTS", "confidence": 0.7},
+    {"key": "stack_main", "value": "Kotlin + Jetpack Compose + LiteRT-LM", "category": "PROJECTS", "confidence": 0.9},
+    {"key": "stack_secondary", "value": "Python for offline ONNX exports and analysis scripts", "category": "PROJECTS", "confidence": 0.8},
+    {"key": "blocker", "value": "Mid-TTS barge-in is unreliable on Samsung+Snapdragon AEC", "category": "PROJECTS", "confidence": 0.8},
+    {"key": "next_milestone", "value": "Comprehensive profiling pass before further optimization", "category": "PROJECTS", "confidence": 0.9},
+    {"key": "deadline", "value": "Internal demo at end of next quarter", "category": "PROJECTS", "confidence": 0.7},
+    {"key": "career_goal", "value": "Make on-device voice assistants viable on mid-tier phones", "category": "GOALS", "confidence": 0.85},
+    {"key": "learning_goal", "value": "Get fluent in Kotlin coroutines internals", "category": "GOALS", "confidence": 0.7},
+    {"key": "fitness_goal", "value": "First multi-pitch trad climb by autumn", "category": "GOALS", "confidence": 0.7},
+    {"key": "side_project_goal", "value": "Publish a small open-source library this year", "category": "GOALS", "confidence": 0.7},
+    {"key": "savings_goal", "value": "Six months of expenses by next anniversary", "category": "GOALS", "confidence": 0.6},
+    {"key": "travel_goal", "value": "Visit Iceland with the family in spring", "category": "GOALS", "confidence": 0.7},
+    {"key": "language_goal", "value": "Hold a casual conversation in Portuguese with neighbors", "category": "GOALS", "confidence": 0.75},
+    {"key": "cooking_goal", "value": "Master a passable green curry from scratch", "category": "GOALS", "confidence": 0.6},
+    {"key": "mentorship_goal", "value": "Mentor at least one early-career engineer per year", "category": "GOALS", "confidence": 0.7},
+    {"key": "writing_goal", "value": "Publish four technical posts a year on the team blog", "category": "GOALS", "confidence": 0.6},
+    {"key": "calendar_owner", "value": "Spouse manages family logistics; I own work calendar", "category": "OTHER", "confidence": 0.7},
+    {"key": "phone_make", "value": "Samsung Galaxy S26+", "category": "OTHER", "confidence": 0.95},
+    {"key": "laptop", "value": "MacBook Pro 16", "category": "OTHER", "confidence": 0.9},
+    {"key": "default_browser", "value": "Firefox on desktop, Chrome on mobile", "category": "OTHER", "confidence": 0.8},
+    {"key": "primary_email", "value": "Personal mailbox for non-work threads", "category": "OTHER", "confidence": 0.7},
+    {"key": "mobility", "value": "Bike commute when weather allows, otherwise tram", "category": "OTHER", "confidence": 0.7},
+    {"key": "coffee", "value": "Single-origin filter, no milk after 14:00", "category": "OTHER", "confidence": 0.6},
+    {"key": "dietary_constraint", "value": "Lactose-light, otherwise omnivore", "category": "OTHER", "confidence": 0.85},
+    {"key": "allergies", "value": "Mild seasonal pollen, no food allergies", "category": "OTHER", "confidence": 0.8},
+    {"key": "weekend_anchor", "value": "Saturday family climbing morning", "category": "OTHER", "confidence": 0.8},
+    {"key": "favorite_park", "value": "Jardim da Estrela for the cafe and the jacaranda trees", "category": "OTHER", "confidence": 0.7}
+  ],
+  "episodes": [
+    {
+      "summary": "Walked through the voice-agent's two-pass audio path: pass 1 transcribes audio with no tools, pass 2 replies with full tool set and history. Decided to keep it two-pass and not revert to the single-pass tool-call experiment.",
+      "topics": ["agent-architecture", "audio-input"]
+    },
+    {
+      "summary": "Reviewed Kokoro on-device TTS pipeline. Confirmed accuracy and pause issues; agreed to feature-flag it off and ship system TTS until follow-up work.",
+      "topics": ["tts", "feature-flag", "kokoro"]
+    },
+    {
+      "summary": "Diagnosed first-sentence-only-speaker bug. Audio mode and routing were torn down per mic-capture session; lifted them to a session-scoped VoiceAudioRouting class.",
+      "topics": ["audio-routing", "bugfix"]
+    },
+    {
+      "summary": "Talked through model picker UX: in-app, persisted in SharedPreferences, restored on app start before the engine constructs. E4B is the default; E2B available for comparison.",
+      "topics": ["model-picker", "persistence"]
+    },
+    {
+      "summary": "Sketched the comprehensive profiling plan: structured PROFILE.* logcat lines from a single Profiler API, seven memory snapshot anchors, seven curated scenarios across input/vision/model/memory/encoder axes.",
+      "topics": ["profiling", "planning"]
+    }
+  ]
+}

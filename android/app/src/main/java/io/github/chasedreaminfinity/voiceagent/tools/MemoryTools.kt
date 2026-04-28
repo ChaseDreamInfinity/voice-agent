@@ -3,6 +3,7 @@ package io.github.chasedreaminfinity.voiceagent.tools
 import com.google.ai.edge.litertlm.Tool
 import com.google.ai.edge.litertlm.ToolParam
 import com.google.ai.edge.litertlm.ToolSet
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import io.github.chasedreaminfinity.voiceagent.memory.FactCategory
 import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import kotlinx.coroutines.runBlocking
@@ -29,23 +30,27 @@ class MemoryTools(private val store: MemoryStore) : ToolSet {
         value: String,
         @ToolParam(description = "One of: demographics, preferences, relationships, projects, goals, other.")
         category: String = "other",
-    ): Map<String, String> = runBlocking {
-        if (key.isBlank() || value.isBlank()) return@runBlocking mapOf("error" to "key and value must be non-empty")
-        store.upsertFact(
-            key = key.trim().lowercase(),
-            value = value.trim(),
-            category = parseCategory(category),
-        )
-        mapOf("status" to "remembered $key=$value")
+    ): Map<String, String> = Profiler.latency("tool.rememberFact") {
+        runBlocking {
+            if (key.isBlank() || value.isBlank()) return@runBlocking mapOf("error" to "key and value must be non-empty")
+            store.upsertFact(
+                key = key.trim().lowercase(),
+                value = value.trim(),
+                category = parseCategory(category),
+            )
+            mapOf("status" to "remembered $key=$value")
+        }
     }
 
     @Tool(description = "Remove a previously remembered fact about the user — call this when the user asks to forget something or when a fact is no longer true.")
     fun forgetFact(
         @ToolParam(description = "The snake_case key of the fact to remove, e.g. 'employer'.")
         key: String,
-    ): Map<String, String> = runBlocking {
-        val removed = store.forgetFact(key.trim().lowercase())
-        if (removed) mapOf("status" to "forgot $key") else mapOf("status" to "no fact named $key")
+    ): Map<String, String> = Profiler.latency("tool.forgetFact") {
+        runBlocking {
+            val removed = store.forgetFact(key.trim().lowercase())
+            if (removed) mapOf("status" to "forgot $key") else mapOf("status" to "no fact named $key")
+        }
     }
 
     @Tool(description = "Save a session-only note about the user's current state — mood, immediate intent, transient context. Cleared when the conversation ends. Use for things like 'seems stressed', 'is booking a flight right now', 'wants very short answers'.")
@@ -54,31 +59,33 @@ class MemoryTools(private val store: MemoryStore) : ToolSet {
         key: String,
         @ToolParam(description = "The note's value, e.g. 'in a hurry', 'booking a flight', 'wants brief answers'.")
         value: String,
-    ): Map<String, String> {
-        if (key.isBlank() || value.isBlank()) return mapOf("error" to "key and value must be non-empty")
+    ): Map<String, String> = Profiler.latency("tool.noteThis") {
+        if (key.isBlank() || value.isBlank()) return@latency mapOf("error" to "key and value must be non-empty")
         store.noteWorking(key.trim().lowercase(), value.trim())
-        return mapOf("status" to "noted $key=$value")
+        mapOf("status" to "noted $key=$value")
     }
 
     @Tool(description = "Look up what you've remembered about the user. Use when the user asks about prior facts ('do you remember my employer?', 'what did I tell you about my kids?') or when you need a specific detail not visible in the system context. Returns the top matching facts by semantic similarity.")
     fun recallFact(
         @ToolParam(description = "Free-text query describing what to look up, e.g. 'employer', 'children's names', 'travel plans', 'dietary restrictions'.")
         query: String,
-    ): Map<String, Any> = runBlocking {
-        val q = query.trim()
-        if (q.isBlank()) return@runBlocking mapOf<String, Any>("error" to "query must be non-empty")
-        val hits = store.recallFacts(q, k = 3)
-        if (hits.isEmpty()) {
-            mapOf("status" to "no matching facts (semantic retrieval may be disabled if the encoder isn't loaded)")
-        } else {
-            mapOf("facts" to hits.map { f ->
-                mapOf(
-                    "key" to f.key,
-                    "value" to f.value,
-                    "category" to f.category.name.lowercase(),
-                    "confidence" to f.confidence,
-                )
-            })
+    ): Map<String, Any> = Profiler.latency("tool.recallFact") {
+        runBlocking {
+            val q = query.trim()
+            if (q.isBlank()) return@runBlocking mapOf<String, Any>("error" to "query must be non-empty")
+            val hits = store.recallFacts(q, k = 3)
+            if (hits.isEmpty()) {
+                mapOf("status" to "no matching facts (semantic retrieval may be disabled if the encoder isn't loaded)")
+            } else {
+                mapOf("facts" to hits.map { f ->
+                    mapOf(
+                        "key" to f.key,
+                        "value" to f.value,
+                        "category" to f.category.name.lowercase(),
+                        "confidence" to f.confidence,
+                    )
+                })
+            }
         }
     }
 

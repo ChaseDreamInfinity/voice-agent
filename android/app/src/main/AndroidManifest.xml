@@ -43,6 +43,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.VoiceAgent">
 
+        <!-- Allow `adb shell` (and the on-device system tracer) to attach
+             perfetto / systrace to the process so we can capture
+             pipeline traces alongside the Profiler.kt structured Log
+             lines. Pre-1.0 dev tag; remove (or move to debug source
+             set) before any Play Store submission. -->
+        <profileable android:shell="true" android:enabled="true" />
+
         <!-- Grant access to Qualcomm's vendor OpenCL library for GPU inference via LiteRT-LM. -->
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
 

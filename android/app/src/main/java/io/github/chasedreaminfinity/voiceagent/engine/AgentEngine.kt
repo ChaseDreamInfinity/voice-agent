@@ -2,6 +2,7 @@ package io.github.chasedreaminfinity.voiceagent.engine
 
 import com.google.ai.edge.litertlm.ToolSet
 import com.google.ai.edge.litertlm.tool
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -46,13 +47,17 @@ class AgentEngine(
         // suspend `memory.buildContext(query)` is in scope. Pass the
         // user's text as the query so semantic-retrieval surfaces the
         // facts most relevant to *this* turn.
-        val sysInstr = composeSystemInstruction(query = userInput)
-        llm.generateStream(
-            userInput = userInput,
-            history = capHistoryImages(history),
-            systemInstruction = sysInstr,
-            tools = toolProviders,
-        ).collect { emit(it) }
+        val sysInstr = Profiler.latency("agent.composeSystemInstruction") {
+            composeSystemInstruction(query = userInput)
+        }
+        Profiler.latency("agent.run.text") {
+            llm.generateStream(
+                userInput = userInput,
+                history = capHistoryImages(history),
+                systemInstruction = sysInstr,
+                tools = toolProviders,
+            ).collect { emit(it) }
+        }
     }
 
     /**
@@ -103,17 +108,27 @@ class AgentEngine(
         onTranscript: (String) -> Unit,
     ): Flow<String> = flow {
         val sb = StringBuilder()
-        transcribe(audioBytes).collect { sb.append(it) }
+        Profiler.latency("agent.pass1.collect") {
+            transcribe(audioBytes).collect { sb.append(it) }
+        }
         val transcript = sb.toString().trim().ifEmpty { "[unintelligible audio]" }
         onTranscript(transcript)
-        val replyFlow = if (imageJpeg != null) llm.generateStream(
-            userInput = transcript,
-            imageJpeg = imageJpeg,
-            history = capHistoryImages(history),
-            systemInstruction = composeSystemInstruction(query = transcript),
-            tools = toolProviders,
-        ) else run(transcript, history)
-        replyFlow.collect { emit(it) }
+        val tag = if (imageJpeg != null) "agent.pass2.replyImage" else "agent.pass2.reply"
+        Profiler.latency(tag) {
+            val replyFlow = if (imageJpeg != null) {
+                val sysInstr = Profiler.latency("agent.composeSystemInstruction") {
+                    composeSystemInstruction(query = transcript)
+                }
+                llm.generateStream(
+                    userInput = transcript,
+                    imageJpeg = imageJpeg,
+                    history = capHistoryImages(history),
+                    systemInstruction = sysInstr,
+                    tools = toolProviders,
+                )
+            } else run(transcript, history)
+            replyFlow.collect { emit(it) }
+        }
     }
 
     /**
@@ -123,12 +138,16 @@ class AgentEngine(
      * No history, no memory context — keeps the output focused on what was
      * actually said and prevents prior turns from biasing the language.
      */
-    fun transcribe(audioBytes: ByteArray): Flow<String> = llm.generateStream(
-        audioBytes = audioBytes,
-        history = emptyList(),
-        systemInstruction = TRANSCRIBE_INSTRUCTION,
-        tools = emptyList(),
-    )
+    fun transcribe(audioBytes: ByteArray): Flow<String> = flow {
+        Profiler.latency("agent.pass1.transcribe") {
+            llm.generateStream(
+                audioBytes = audioBytes,
+                history = emptyList(),
+                systemInstruction = TRANSCRIBE_INSTRUCTION,
+                tools = emptyList(),
+            ).collect { emit(it) }
+        }
+    }
 
     /**
      * Compose the per-turn system instruction. [query] is the user's

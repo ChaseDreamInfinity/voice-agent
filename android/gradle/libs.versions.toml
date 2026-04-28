@@ -17,6 +17,7 @@ camerax = "1.5.0"
 room = "2.7.0"
 djl-tokenizers = "0.33.0"
 onnxruntime = "1.22.0"
+androidx-tracing = "1.3.0"
 
 [libraries]
 litertlm-android      = { module = "com.google.ai.edge.litertlm:litertlm-android",          version.ref = "litertlm" }
@@ -48,6 +49,8 @@ djl-huggingface-tokenizers = { module = "ai.djl.huggingface:tokenizers", version
 djl-android-tokenizer-native = { module = "ai.djl.android:tokenizer-native", version.ref = "djl-tokenizers" }
 
 onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime" }
+
+androidx-tracing-ktx = { module = "androidx.tracing:tracing-ktx", version.ref = "androidx-tracing" }
 
 kotlinx-serialization = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json",      version.ref = "kotlinx-serialization" }
 kotlinx-coroutines    = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android",      version.ref = "coroutines" }

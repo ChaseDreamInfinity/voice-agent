@@ -14,6 +14,8 @@ import io.github.chasedreaminfinity.voiceagent.engine.HistoryTurn
 import io.github.chasedreaminfinity.voiceagent.engine.LlmEngine
 import io.github.chasedreaminfinity.voiceagent.engine.ModelProfile
 import io.github.chasedreaminfinity.voiceagent.engine.Models
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.ProfileContext
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import io.github.chasedreaminfinity.voiceagent.memory.EpisodeSummarizer
 import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import io.github.chasedreaminfinity.voiceagent.model.Message
@@ -134,6 +136,13 @@ class ChatViewModel(
     // ML Kit identifies a language on either a transcript or the model's reply.
     @Volatile private var currentLanguage: String = Locale.getDefault().toLanguageTag()
 
+    // Counter for the `turn.5.complete` Profiler memory anchor. Increments
+    // on every successful turn finally; the snapshot fires once per
+    // session at the 5-turn mark. Reset on chat clear so a new session
+    // anchors fresh. Mod-5 also drives the `idle.return` anchor in
+    // [onSpeakingFinished] to keep voice-mode log volume sane.
+    @Volatile private var turnCounter: Int = 0
+
     init {
         // Auto-load the model on app start so the chat UI is usable immediately
         // (no manual "Load Model" tap required during UI debugging).
@@ -152,7 +161,9 @@ class ChatViewModel(
                 if (!java.io.File(path).exists()) {
                     error("Model file not found: $path")
                 }
-                withContext(Dispatchers.IO) { llm.initialize(path) }
+                Profiler.latency("chat.loadModel") {
+                    withContext(Dispatchers.IO) { llm.initialize(path) }
+                }
                 _state.update { it.copy(isLoading = false, modelReady = true) }
             } catch (e: Exception) {
                 _state.update { it.copy(isLoading = false, error = e.message) }
@@ -203,11 +214,14 @@ class ChatViewModel(
                 if (!java.io.File(newPath).exists()) {
                     error("Model file not found: $newPath. Push it via `adb push <file>.litertlm /sdcard/Android/data/${getApplication<Application>().packageName}/files/`.")
                 }
-                withContext(Dispatchers.IO) {
-                    llm.close()
-                    Models.current = profile
-                    llm.initialize(newPath)
+                Profiler.latency("chat.switchModel") {
+                    withContext(Dispatchers.IO) {
+                        llm.close()
+                        Models.current = profile
+                        llm.initialize(newPath)
+                    }
                 }
+                ProfileContext.setMode("model", VoiceAgentApp.modelTag(profile))
                 persistActiveModel(profile)
                 _state.update { it.copy(isLoading = false, modelReady = true) }
             } catch (e: Exception) {
@@ -229,6 +243,9 @@ class ChatViewModel(
         val historySnapshot = history.toList()
         history.clear()
         llm.resetConversation()
+        // New session — reset the turn counter so the next session re-fires
+        // its own `turn.5.complete` memory anchor.
+        turnCounter = 0
         _state.update { it.copy(messages = emptyList()) }
 
         // Best-effort summarize-and-end on chat clear. Runs on IO so the UI
@@ -262,6 +279,7 @@ class ChatViewModel(
             )
         }
 
+        Profiler.startTurn()
         viewModelScope.launch {
             val visibleSb = StringBuilder()
             val ttsSb = StringBuilder()
@@ -296,7 +314,9 @@ class ChatViewModel(
                                 sentences.forEach { tts?.speak(it, isLast = false) }
                                 if (!firstSpeakLogged) {
                                     firstSpeakLogged = true
-                                    Log.d(TAG, "first_speak_ms=${System.currentTimeMillis() - streamStartMs}")
+                                    val ms = System.currentTimeMillis() - streamStartMs
+                                    Log.d(TAG, "first_speak_ms=$ms")
+                                    Profiler.event("chat.firstSpeakMs", "ms=$ms input=text")
                                 }
                             }
                         }
@@ -345,6 +365,13 @@ class ChatViewModel(
                 }
             }
             _state.update { it.copy(isLoading = false) }
+            // Memory snapshot anchor #6 of seven: every fifth turn.
+            // Counter is shared with sendAudioMessage so a mixed
+            // text/voice session still anchors at the cumulative
+            // boundary. Reset on chat clear (new session).
+            val n = ++turnCounter
+            if (n == 5) ProfileContext.appScope?.launch { Profiler.memSnapshot("turn.5.complete") }
+            Profiler.endTurn()
         }
     }
 
@@ -359,7 +386,7 @@ class ChatViewModel(
                 // ready for every subsequent entry.
                 val app = getApplication<VoiceAgentApp>()
                 val engine = app.tts
-                val ok = app.ttsInitJob.await()
+                val ok = Profiler.latency("chat.tts.awaitInit") { app.ttsInitJob.await() }
                 if (!ok) {
                     _state.update { it.copy(error = "TTS unavailable on this device") }
                     return@launch
@@ -382,6 +409,9 @@ class ChatViewModel(
             // capture lifecycle so TTS sentences after the first one
             // also play through the loud speaker, not the earpiece.
             voiceAudioRouting.acquire()
+            ProfileContext.setMode("input", "voice")
+            // Memory snapshot anchor #4 of seven: voice mode entered.
+            launch { Profiler.memSnapshot("voice.entered") }
             _state.update {
                 it.copy(voiceModeActive = true, voicePhase = VoicePhase.LISTENING)
             }
@@ -410,6 +440,8 @@ class ChatViewModel(
         // routing so other apps don't inherit our IN_COMMUNICATION
         // state. Idempotent: a duplicate exitVoiceMode is a no-op.
         voiceAudioRouting.release()
+        ProfileContext.setMode("input", "text")
+        ProfileContext.setMode("vision", "off")
         _state.update {
             it.copy(
                 voiceModeActive = false,
@@ -429,7 +461,9 @@ class ChatViewModel(
      */
     fun toggleCamera() {
         if (!_state.value.voiceModeActive) return
-        _state.update { it.copy(cameraActive = !it.cameraActive) }
+        val nextOn = !_state.value.cameraActive
+        ProfileContext.setMode("vision", if (nextOn) "on" else "off")
+        _state.update { it.copy(cameraActive = nextOn) }
     }
 
     /**
@@ -481,6 +515,13 @@ class ChatViewModel(
             delay(POST_TTS_SETTLING_MS)
             if (_state.value.voiceModeActive && _state.value.voicePhase == VoicePhase.LISTENING) {
                 audioCapture?.start()
+            }
+            // Memory snapshot anchor #7 of seven: idle return after a
+            // TTS reply. Mod-5 gated so a 30-turn voice session emits
+            // 6 anchors instead of 30 — keeps log volume sane while
+            // still tracking long-session memory drift.
+            if (turnCounter > 0 && turnCounter % 5 == 0) {
+                Profiler.memSnapshot("idle.return")
             }
         }
     }
@@ -634,6 +675,7 @@ class ChatViewModel(
         // Main after withContext returns.
         val capturedImage = AtomicReference<ByteArray?>(null)
         val streamStartMs = System.currentTimeMillis()
+        Profiler.startTurn()
         // Snapshot cameraActive once at endpoint. Holding off the capture
         // until inside the IO coroutine keeps the call site declarative; if
         // the user toggles the camera off mid-turn the captured frame is
@@ -698,7 +740,12 @@ class ChatViewModel(
                                     sentences.forEach { tts?.speak(it, isLast = false) }
                                     if (!firstSpeakLogged) {
                                         firstSpeakLogged = true
-                                        Log.d(TAG, "first_speak_ms=${System.currentTimeMillis() - streamStartMs}")
+                                        val ms = System.currentTimeMillis() - streamStartMs
+                                        Log.d(TAG, "first_speak_ms=$ms")
+                                        Profiler.event(
+                                            "chat.firstSpeakMs",
+                                            "ms=$ms input=voice vision=${if (cameraOn) "on" else "off"}",
+                                        )
                                     }
                                 }
                             }
@@ -777,7 +824,14 @@ class ChatViewModel(
                 // "us" from "the next turn".
                 if (coroutineContext[Job] === inFlightTurn) {
                     _state.update { it.copy(isLoading = false) }
+                    // Memory snapshot anchor #6 of seven: every fifth
+                    // turn. Counter shared with sendMessage so a mixed
+                    // text/voice session anchors at the cumulative
+                    // boundary. Reset on chat clear.
+                    val n = ++turnCounter
+                    if (n == 5) launch { Profiler.memSnapshot("turn.5.complete") }
                 }
+                Profiler.endTurn()
             }
         }
     }

@@ -2,6 +2,7 @@ package io.github.chasedreaminfinity.voiceagent.voice
 
 import android.content.Context
 import android.util.Log
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import java.util.Locale
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -65,6 +66,10 @@ class RoutingTtsEngine(
             TAG,
             "router init: system=$systemAvailable, kokoro=$kokoroAvailable" +
                 if (!kokoroEnabled) " (kokoro flag off)" else "",
+        )
+        Profiler.event(
+            "tts.router.init",
+            "system=$systemAvailable kokoro=$kokoroAvailable kokoroFlag=$kokoroEnabled",
         )
         systemAvailable
     }

@@ -5,6 +5,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 
 /**
  * Owns the audio mode + communication-device routing for the duration
@@ -63,8 +64,8 @@ class VoiceAudioRouting(private val context: Context) {
      * + force speaker routing. Idempotent — a second [acquire] without
      * an intervening [release] is a no-op.
      */
-    fun acquire() {
-        if (acquired) return
+    fun acquire() = Profiler.latency("audio.routing.acquire") {
+        if (acquired) return@latency
         priorMode = audioManager.mode
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         val routedToSpeaker = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -97,8 +98,8 @@ class VoiceAudioRouting(private val context: Context) {
      * mode (some HALs no-op the routing setters outside
      * IN_COMMUNICATION).
      */
-    fun release() {
-        if (!acquired) return
+    fun release() = Profiler.latency("audio.routing.release") {
+        if (!acquired) return@latency
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()

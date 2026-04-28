@@ -6,6 +6,7 @@ import android.net.Uri
 import com.google.ai.edge.litertlm.Tool
 import com.google.ai.edge.litertlm.ToolParam
 import com.google.ai.edge.litertlm.ToolSet
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -26,32 +27,36 @@ import java.time.format.DateTimeFormatter
 class BuiltinTools(private val context: Context? = null) : ToolSet {
 
     @Tool(description = "Returns the current date and time.")
-    fun getCurrentTime(): Map<String, String> = mapOf(
-        "time" to LocalDateTime.now()
-            .format(DateTimeFormatter.ofPattern("EEEE, MMMM d yyyy, h:mm a"))
-    )
+    fun getCurrentTime(): Map<String, String> = Profiler.latency("tool.getCurrentTime") {
+        mapOf(
+            "time" to LocalDateTime.now()
+                .format(DateTimeFormatter.ofPattern("EEEE, MMMM d yyyy, h:mm a"))
+        )
+    }
 
     @Tool(description = "Evaluates an arithmetic expression. Supports + - * / and parentheses on real numbers.")
     fun calculate(
         @ToolParam(description = "The arithmetic expression, e.g. '2 + 2 * (3 - 1)'")
         expression: String,
-    ): Map<String, String> = try {
-        mapOf("result" to formatNumber(ArithmeticParser(expression).parse()))
-    } catch (e: Exception) {
-        mapOf("error" to (e.message ?: "evaluation failed"))
+    ): Map<String, String> = Profiler.latency("tool.calculate") {
+        try {
+            mapOf("result" to formatNumber(ArithmeticParser(expression).parse()))
+        } catch (e: Exception) {
+            mapOf("error" to (e.message ?: "evaluation failed"))
+        }
     }
 
     @Tool(description = "Opens turn-by-turn navigation in the device's maps app to the given destination. Use for any request to navigate, get directions, drive somewhere, or 'take me to' a place. The destination can be an address, a place name, or a category like 'nearest gas station'.")
     fun navigateTo(
         @ToolParam(description = "The destination — an address, place name, or search query like 'Times Square', '1600 Amphitheatre Parkway', or 'nearest coffee shop'.")
         destination: String,
-    ): Map<String, String> {
-        val ctx = context ?: return mapOf("error" to "device context unavailable")
-        if (destination.isBlank()) return mapOf("error" to "destination is empty")
+    ): Map<String, String> = Profiler.latency("tool.navigateTo") {
+        val ctx = context ?: return@latency mapOf("error" to "device context unavailable")
+        if (destination.isBlank()) return@latency mapOf("error" to "destination is empty")
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(destination))).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
-        return try {
+        try {
             ctx.startActivity(intent)
             mapOf("status" to "opened navigation to $destination")
         } catch (e: Exception) {

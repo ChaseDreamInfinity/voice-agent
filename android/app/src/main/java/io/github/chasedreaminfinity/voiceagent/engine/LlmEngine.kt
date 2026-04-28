@@ -11,10 +11,16 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ToolProvider
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.ProfileContext
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 
 open class LlmEngine(
     private val context: Context?,
@@ -35,8 +41,27 @@ open class LlmEngine(
 
     open val isReady: Boolean get() = engine != null
 
+    /**
+     * Tracks whether *any* generateStream call has produced its first
+     * complete on this engine instance. Profiler.memSnapshot fires
+     * once for `model.firstInferenceComplete` when this flips.
+     */
+    private val firstInferenceLogged = AtomicBoolean(false)
+
     open fun initialize(modelPath: String) {
+        Profiler.latency("llm.initialize") {
+            initializeInner(modelPath)
+        }
+        // Profiler anchor #2 of seven: resident set right after the
+        // mmap + GPU-shader-compile lands. Snapshot is dispatched on
+        // the app-scoped IO supervisor; memSnapshot itself hops to
+        // Default before reading Debug.getMemoryInfo.
+        ProfileContext.appScope?.launch { Profiler.memSnapshot("model.loaded") }
+    }
+
+    private fun initializeInner(modelPath: String) {
         engine?.close()
+        firstInferenceLogged.set(false)
         // Backend.GPU() = OpenCL path via Qualcomm's libOpenCL.so (granted by
         // <uses-native-library> in the manifest). Backend.GpuArtisan (Vulkan/WebGPU)
         // is rejected for the per_layer_embedder architecture used by Gemma 4.
@@ -97,6 +122,7 @@ open class LlmEngine(
     ): Flow<String> {
         val conv = newConversation(history, systemInstruction, tools)
         return conv.sendMessageAsync(userInput).map { it.visibleText() }
+            .instrumentLlm("text")
     }
 
     /**
@@ -119,6 +145,7 @@ open class LlmEngine(
         val wav = pcm16ToWav(audioBytes, sampleRate = 16000, channels = 1)
         return conv.sendMessageAsync(Contents.of(Content.AudioBytes(wav)))
             .map { it.visibleText() }
+            .instrumentLlm("audio")
     }
 
     /**
@@ -143,6 +170,50 @@ open class LlmEngine(
         return conv.sendMessageAsync(
             Contents.of(Content.ImageBytes(imageJpeg), Content.Text(userInput))
         ).map { it.visibleText() }
+            .instrumentLlm("imageText")
+    }
+
+    /**
+     * Decorate a token Flow with the structured profiler events:
+     *   - `llm.ttft.<tag>` on the first emitted token (time-to-first-token).
+     *   - `llm.stream.done` on flow completion (overload, total tokens, total ms, tokens/sec).
+     *   - One-shot `model.firstInferenceComplete` mem snapshot via [firstInferenceLogged].
+     *
+     * Counters live on the per-collect instance via `var` captures —
+     * each collect of the returned Flow gets a fresh count, so a
+     * cancelled-and-restarted turn doesn't bleed counts across.
+     */
+    private fun Flow<String>.instrumentLlm(tag: String): Flow<String> {
+        val t0 = Profiler.nowNanos()
+        var firstTokenSeen = false
+        var tokenCount = 0
+        return this
+            .onEach {
+                if (!firstTokenSeen) {
+                    val ms = (Profiler.nowNanos() - t0) / 1_000_000
+                    Profiler.event("llm.ttft.$tag", "ms=$ms")
+                    firstTokenSeen = true
+                }
+                tokenCount++
+            }
+            .onCompletion { cause ->
+                val ms = (Profiler.nowNanos() - t0) / 1_000_000
+                val tps = if (ms > 0) tokenCount * 1000L / ms else 0L
+                val outcome = when {
+                    cause == null -> "ok"
+                    cause is kotlinx.coroutines.CancellationException -> "cancelled"
+                    else -> "error"
+                }
+                Profiler.event(
+                    "llm.stream.done",
+                    "overload=$tag tokens=$tokenCount ms=$ms tps=$tps outcome=$outcome",
+                )
+                if (cause == null && firstInferenceLogged.compareAndSet(false, true)) {
+                    ProfileContext.appScope?.launch {
+                        Profiler.memSnapshot("model.firstInferenceComplete")
+                    }
+                }
+            }
     }
 
     companion object {
@@ -233,6 +304,7 @@ open class LlmEngine(
      * is in flight; the SDK's `cancelProcess()` is idempotent.
      */
     fun cancelInFlight() {
+        Profiler.event("llm.cancel")
         try { conversation?.cancelProcess() } catch (_: Exception) {}
     }
 

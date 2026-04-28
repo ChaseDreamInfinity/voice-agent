@@ -8,6 +8,7 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.util.Log
 import androidx.core.content.ContextCompat
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -104,20 +105,22 @@ class AudioCaptureEngine(private val context: Context) {
 
         val rec = try {
             @Suppress("MissingPermission") // gated above
-            AudioRecord(
-                // VOICE_COMMUNICATION (vs VOICE_RECOGNITION) routes through
-                // Android's voice-processing pipeline, which on most Snapdragon
-                // HALs applies hardware AEC. Required for barge-in: without it
-                // the speaker's own TTS leaks back into the mic and the VAD
-                // can't distinguish user speech from echo. No additional
-                // permission beyond RECORD_AUDIO required (same as the
-                // VOICE_RECOGNITION source we used previously).
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE_HZ,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufBytes,
-            )
+            Profiler.latency("audio.record.init") {
+                AudioRecord(
+                    // VOICE_COMMUNICATION (vs VOICE_RECOGNITION) routes through
+                    // Android's voice-processing pipeline, which on most Snapdragon
+                    // HALs applies hardware AEC. Required for barge-in: without it
+                    // the speaker's own TTS leaks back into the mic and the VAD
+                    // can't distinguish user speech from echo. No additional
+                    // permission beyond RECORD_AUDIO required (same as the
+                    // VOICE_RECOGNITION source we used previously).
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufBytes,
+                )
+            }
         } catch (e: SecurityException) {
             _events.trySend(AudioCaptureEvent.Error("AudioRecord SecurityException: ${e.message}"))
             return
@@ -136,11 +139,13 @@ class AudioCaptureEngine(private val context: Context) {
         // processing. Some devices return a non-null AcousticEchoCanceler that
         // throws on setEnabled — best-effort, log and continue on failure.
         val aec = if (AcousticEchoCanceler.isAvailable()) {
-            try {
-                AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.enabled = true }
-            } catch (e: Exception) {
-                Log.w(TAG, "AcousticEchoCanceler attach failed: ${e.message}")
-                null
+            Profiler.latency("audio.aec.init") {
+                try {
+                    AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.enabled = true }
+                } catch (e: Exception) {
+                    Log.w(TAG, "AcousticEchoCanceler attach failed: ${e.message}")
+                    null
+                }
             }
         } else null
         Log.d(TAG, "AudioRecord ready, AEC=${aec != null}")
@@ -159,7 +164,7 @@ class AudioCaptureEngine(private val context: Context) {
         Log.d(TAG, "AudioRecord initialized; audio mode owned by ChatViewModel.VoiceAudioRouting")
 
         val vad = try {
-            VadProcessor(context)
+            Profiler.latency("audio.vad.init") { VadProcessor(context) }
         } catch (e: Exception) {
             rec.release()
             _events.trySend(AudioCaptureEvent.Error("VAD init failed: ${e.message}"))
@@ -206,6 +211,7 @@ class AudioCaptureEngine(private val context: Context) {
                     speechFrames++
                     if (!inSpeech) {
                         Log.d(TAG, "VAD speech-start (frame $totalFramesRead)")
+                        Profiler.event("vad.speechStart", "frame=$totalFramesRead")
                         // Fire SpeechStart on the silence→speech transition.
                         // ChatViewModel uses this to detect barge-in during
                         // THINKING/SPEAKING; during LISTENING it's a no-op.
@@ -216,6 +222,10 @@ class AudioCaptureEngine(private val context: Context) {
                 } else if (inSpeech && sawSpeech) {
                     val bytes = buffer.toByteArray()
                     Log.d(TAG, "VAD speech-end after $totalFramesRead frames ($speechFrames speech), emitting Final ${bytes.size} bytes")
+                    Profiler.event(
+                        "vad.speechEnd",
+                        "frames=$totalFramesRead speech=$speechFrames bytes=${bytes.size}",
+                    )
                     _events.trySend(AudioCaptureEvent.Final(bytes))
                     // Reset per-utterance state and keep capturing — the
                     // loop runs for the whole voice-mode session so the

@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.Log
+import io.github.chasedreaminfinity.voiceagent.engine.profiling.Profiler
 import java.io.File
 import java.nio.LongBuffer
 import kotlin.math.sqrt
@@ -73,11 +74,13 @@ class OnnxEncoder(
         if (!ensureLoaded()) return@withContext null
         val sess = session ?: return@withContext null
         val tok = tokenizer ?: return@withContext null
-        try {
-            runEncode(sess, tok, text)
-        } catch (e: Exception) {
-            Log.w(TAG, "encode failed for text of len=${text.length}", e)
-            null
+        Profiler.latency("encoder.encode") {
+            try {
+                runEncode(sess, tok, text)
+            } catch (e: Exception) {
+                Log.w(TAG, "encode failed for text of len=${text.length}", e)
+                null
+            }
         }
     }
 
@@ -93,16 +96,18 @@ class OnnxEncoder(
             )
             return@withLock false
         }
-        try {
-            session = env.createSession(modelFile.absolutePath, OrtSession.SessionOptions())
-            tokenizer = HuggingFaceTokenizer.newInstance(tokenizerFile.toPath())
-            Log.d(TAG, "encoder loaded; inputs=${session?.inputNames}, dim=??? (resolved on first encode)")
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "encoder init failed", e)
-            session?.close(); session = null
-            tokenizer?.close(); tokenizer = null
-            false
+        Profiler.latency("encoder.load") {
+            try {
+                session = env.createSession(modelFile.absolutePath, OrtSession.SessionOptions())
+                tokenizer = HuggingFaceTokenizer.newInstance(tokenizerFile.toPath())
+                Log.d(TAG, "encoder loaded; inputs=${session?.inputNames}, dim=??? (resolved on first encode)")
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "encoder init failed", e)
+                session?.close(); session = null
+                tokenizer?.close(); tokenizer = null
+                false
+            }
         }
     }
 
