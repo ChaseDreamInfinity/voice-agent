@@ -89,12 +89,22 @@ class ChatViewModel(
         // Flip to false if the Snapdragon hardware AEC turns out to leak
         // enough TTS through to trigger spurious barge-ins on this device.
         private const val BARGE_IN_DURING_SPEAKING = true
-        // After SpeechStart fires during SPEAKING, wait this long and
-        // re-check VAD's speech state before triggering barge-in. Filters
-        // brief TTS-leakage spikes that cross the VAD threshold without
-        // sustaining. Effective SPEAKING-phase barge-in latency is
-        // VadProcessor's internal speech-debounce (250 ms) + this window.
-        private const val BARGE_IN_CONFIRM_MS = 200L
+        // Sustained-voicing fast-path: if the user keeps talking past
+        // this many ms after SpeechStart with no Final yet, treat as a
+        // real interrupt without waiting for smart-turn to classify.
+        // Long phrases ("wait, hold on, let me think") naturally hit
+        // this threshold; backchannels never run this long.
+        private const val INTERRUPT_HOLD_MS = 2000L
+        // smart-turn sigmoid output > this → real turn (interrupt). At or
+        // below → backchannel (drop). 0.5 matches the model's training-time
+        // decision boundary (`prediction = 1 if probability > 0.5` in
+        // smart-turn's reference predict.py). Going higher than that
+        // empirically rejects too many real interrupts at conversational
+        // volume — the captured PCM has TTS echo overlay (residual after
+        // AEC), which softens the sigmoid output. If false-positive
+        // backchannel-as-interrupt becomes a problem in the field, raise
+        // back toward 0.55–0.6 and tune from logged scores.
+        private const val BACKCHANNEL_THRESHOLD = 0.5f
         private const val TAG = "ChatViewModel"
     }
 
@@ -123,6 +133,13 @@ class ChatViewModel(
     // SpeechStart handler when VAD detects user speech during THINKING or
     // SPEAKING. null when no turn is in flight.
     private var inFlightTurn: Job? = null
+
+    // Marks when the latest SpeechStart-during-SPEAKING fired. Used by the
+    // sustained-voicing fast-path: if the user is still actively voicing
+    // INTERRUPT_HOLD_MS after this timestamp, fire barge-in directly without
+    // waiting for smart-turn. Reset to -1 by Final (utterance ended) and by
+    // executeBargeIn / exitVoiceMode (cleanup).
+    @Volatile private var bargeInCandidateStartMs: Long = -1L
 
     // Vision channel: lazy-created on first cameraActive=true. Lifecycle is
     // bound from ChatScreen via [CameraEngine.attach]; this field just holds
@@ -403,6 +420,7 @@ class ChatViewModel(
     }
 
     fun exitVoiceMode() {
+        bargeInCandidateStartMs = -1L
         tts?.stop()
         audioCapture?.stop()
         // Cancel any in-flight turn so the agent.run flow unwinds cleanly
@@ -534,15 +552,19 @@ class ChatViewModel(
                             handleSpeechStart()
                         is AudioCaptureEngine.AudioCaptureEvent.Final -> {
                             // Final events that fire while we're still SPEAKING
-                            // are unsustained barge-in candidates (the user's
-                            // "speech" ended before the confirm window — most
-                            // likely TTS leakage that briefly crossed VAD's
-                            // threshold). The captured PCM is mostly echo;
-                            // dropping it avoids a turn against garbage audio.
-                            // Under half-duplex this guard is a no-op since
-                            // the mic was stopped in enterSpeaking.
+                            // are *short-utterance candidates* — the user spoke
+                            // briefly and stopped before the sustained-voicing
+                            // fast-path could fire. Could be a backchannel
+                            // ("uh-huh") or a brief interrupt ("stop"); we
+                            // can't tell from timing alone. Hand the PCM to
+                            // smart-turn for semantic classification.
+                            // Under half-duplex (BARGE_IN_DURING_SPEAKING=false)
+                            // the mic was stopped in enterSpeaking and Final
+                            // can't fire here; this branch is unreachable then.
                             if (_state.value.voicePhase == VoicePhase.SPEAKING) {
-                                Log.d(TAG, "Dropping Final during SPEAKING (echo, ${event.pcm.size} bytes)")
+                                bargeInCandidateStartMs = -1L
+                                Log.d(TAG, "Final during SPEAKING (${event.pcm.size} bytes); classifying")
+                                viewModelScope.launch { classifyAndMaybeBargeIn(event.pcm) }
                             } else {
                                 _state.update { it.copy(isRecording = false) }
                                 Log.d(TAG, "captured pcm bytes=${event.pcm.size}")
@@ -591,25 +613,28 @@ class ChatViewModel(
                 executeBargeIn(phase)
             }
             VoicePhase.SPEAKING -> {
-                // Mid-TTS: residual echo that the hardware AEC didn't
-                // catch can briefly cross VAD's threshold. Don't act on
-                // SpeechStart alone; wait BARGE_IN_CONFIRM_MS and only
-                // cancel if VAD still sees sustained speech. Real
-                // interruptions ("stop", "wait") last well past 200 ms;
-                // echo glitches typically don't.
+                // Mid-TTS: backchannels (uh-huh, yeah) and brief interrupts
+                // ("stop") have nearly identical temporal profiles, so we
+                // don't act on SpeechStart alone — the actual decision is
+                // made when Final fires (smart-turn classifies the captured
+                // PCM) or when this fast-path timer trips first.
+                //
+                // Sustained-voicing fast-path: the user is committing to a
+                // long utterance (>= INTERRUPT_HOLD_MS continuous voicing
+                // with no endpoint). That's not a backchannel — fire
+                // barge-in directly without waiting for the classifier.
                 if (!BARGE_IN_DURING_SPEAKING) return
-                Log.d(TAG, "Barge-in candidate during SPEAKING; confirming…")
+                val startMs = System.currentTimeMillis()
+                bargeInCandidateStartMs = startMs
+                Log.d(TAG, "Barge-in candidate during SPEAKING; will fire if voicing sustains $INTERRUPT_HOLD_MS ms")
                 viewModelScope.launch {
-                    delay(BARGE_IN_CONFIRM_MS)
-                    val stillSpeaking = _state.value.voicePhase == VoicePhase.SPEAKING
-                    val vadStillActive = audioCapture?.isCurrentlySpeechActive() == true
-                    if (stillSpeaking && vadStillActive) {
+                    delay(INTERRUPT_HOLD_MS)
+                    if (bargeInCandidateStartMs == startMs &&
+                        _state.value.voicePhase == VoicePhase.SPEAKING &&
+                        audioCapture?.isCurrentlySpeechActive() == true
+                    ) {
+                        Log.d(TAG, "Sustained-voicing fast-path: barge-in")
                         executeBargeIn(VoicePhase.SPEAKING)
-                    } else {
-                        Log.d(
-                            TAG,
-                            "Barge-in dropped (phase=${_state.value.voicePhase} vad=$vadStillActive)",
-                        )
                     }
                 }
             }
@@ -628,6 +653,7 @@ class ChatViewModel(
      */
     private fun executeBargeIn(fromPhase: VoicePhase) {
         Log.d(TAG, "Barge-in confirmed from $fromPhase")
+        bargeInCandidateStartMs = -1L
         tts?.stop()                  // sets suppressOnDone, halts speech, clears queue
         // Abort the SDK's native sendMessageAsync FIRST. Without this, the
         // native worker thread keeps prefilling tokens after we cancel the
@@ -661,6 +687,47 @@ class ChatViewModel(
                 voicePhase = VoicePhase.LISTENING,
             )
         }
+    }
+
+    /**
+     * Classify a SPEAKING-phase short utterance via the smart-turn
+     * on-device model and either fire barge-in (interrupt) or drop
+     * (backchannel). Runs on a background coroutine off the events
+     * collector — the assistant's reply keeps streaming while the
+     * classifier runs (~50–100 ms preprocessing + ~10 ms inference on
+     * Snapdragon).
+     *
+     * Fail-open: if the smart-turn model file isn't present on the
+     * device, [SmartTurnClassifier.classifyTurnCompletion] returns null
+     * and we treat the clip as a backchannel (drop). Real interrupts
+     * still work via the sustained-voicing fast-path in
+     * [handleSpeechStart] when the user voices for INTERRUPT_HOLD_MS+.
+     */
+    private suspend fun classifyAndMaybeBargeIn(pcm: ByteArray) {
+        val classifier = getApplication<VoiceAgentApp>().smartTurn
+        val score = classifier.classifyTurnCompletion(pcm)
+        if (score == null) {
+            Log.w(TAG, "smart-turn unavailable; dropping SPEAKING-phase Final as backchannel")
+            return
+        }
+        if (score <= BACKCHANNEL_THRESHOLD) {
+            Log.d(TAG, "smart-turn=$score → backchannel; drop")
+            return
+        }
+        // Race guard: by the time classification completes the assistant
+        // may have finished speaking on its own (onSpeakingFinished fired,
+        // phase=LISTENING). In that case there's nothing to interrupt;
+        // drop the clip — if the user wanted it as a fresh turn, they'll
+        // re-speak after seeing the assistant finish naturally.
+        if (_state.value.voicePhase != VoicePhase.SPEAKING) {
+            Log.d(TAG, "smart-turn=$score but phase=${_state.value.voicePhase}; not in SPEAKING anymore, drop")
+            return
+        }
+        Log.d(TAG, "smart-turn=$score → interrupt; barge-in + new turn")
+        executeBargeIn(VoicePhase.SPEAKING)
+        // Phase is now LISTENING; submit the captured PCM as the next turn
+        // so the user's interrupt actually gets answered.
+        sendAudioMessage(pcm)
     }
 
     /**

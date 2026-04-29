@@ -158,6 +158,12 @@ dependencies {
     // resolves to, so no native-lib duplication.
     implementation(libs.onnxruntime.android)
 
+    // JTransforms — pure-Java FFT used by SmartTurnClassifier's mel-
+    // spectrogram preprocessing (smart-turn ONNX expects Whisper-style
+    // log-mel features, computed on-device from raw 16 kHz PCM).
+    // ~250 KB jar, no native code.
+    implementation(libs.jtransforms)
+
     // Serialization & coroutines
     implementation(libs.kotlinx.serialization)
     implementation(libs.kotlinx.coroutines)

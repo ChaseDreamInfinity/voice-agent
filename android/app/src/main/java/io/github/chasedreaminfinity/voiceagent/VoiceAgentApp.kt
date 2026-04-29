@@ -11,6 +11,7 @@ import io.github.chasedreaminfinity.voiceagent.tools.MemoryTools
 import io.github.chasedreaminfinity.voiceagent.ui.chat.ChatViewModel
 import io.github.chasedreaminfinity.voiceagent.voice.KokoroTtsEngine
 import io.github.chasedreaminfinity.voiceagent.voice.RoutingTtsEngine
+import io.github.chasedreaminfinity.voiceagent.voice.SmartTurnClassifier
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -38,6 +39,20 @@ class VoiceAgentApp : Application() {
     lateinit var ttsInitJob: Deferred<Boolean>
         private set
 
+    /**
+     * On-device turn-completion classifier (Pipecat smart-turn-v3 ONNX).
+     * Eagerly initialized at app start so the warm-up cost is paid
+     * before the first SPEAKING phase. ChatViewModel calls
+     * [SmartTurnClassifier.classifyTurnCompletion] directly; the
+     * classifier itself fail-opens (returns null) until init finishes,
+     * so we don't expose a Deferred for callers to await — the worst
+     * case is a single early Final dropping as a backchannel before
+     * the model is hot, well covered by the 2 s sustained-voicing
+     * fast-path that doesn't depend on the classifier.
+     */
+    lateinit var smartTurn: SmartTurnClassifier
+        private set
+
     // App-scoped IO supervisor used for one-shot startup work (memory
     // embedding backfill). Survives configuration changes; never cancelled
     // explicitly because the process death implicitly cancels it.
@@ -59,6 +74,10 @@ class VoiceAgentApp : Application() {
         // engine itself is constructed lazily inside `RoutingTtsEngine` on
         // first voice-mode entry; this just races the dir creation ahead.
         File(getExternalFilesDir(null), "${KokoroTtsEngine.KOKORO_DIR}/${KokoroTtsEngine.VOICES_DIR}").mkdirs()
+
+        // Same UID-pre-create dance for the smart-turn model directory
+        // so `adb push` lands in a path the JVM can traverse.
+        File(getExternalFilesDir(null), SmartTurnClassifier.DIR_NAME).mkdirs()
 
         llm = LlmEngine(this)
         memory = MemoryStore.create(this)
@@ -85,5 +104,14 @@ class VoiceAgentApp : Application() {
         // have anyway, only the wait happens earlier.
         tts = RoutingTtsEngine(this)
         ttsInitJob = appScope.async { tts.initialize() }
+
+        // Smart-turn lives parallel to TTS init: the ONNX session
+        // creation runs ~50–200 ms cold and we want it ready before the
+        // first voice turn finishes (the classifier doesn't fire on
+        // turn 1 anyway since SPEAKING starts after the first reply).
+        // Eager warm-up here means the model is hot by the time the
+        // user backchannels for the first time.
+        smartTurn = SmartTurnClassifier(this)
+        appScope.launch { smartTurn.initialize() }
     }
 }

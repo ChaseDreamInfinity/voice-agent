@@ -34,6 +34,11 @@ key.properties
 *.gguf
 *.bin
 
+# …but the smart-turn Whisper mel filterbank is small (~62 KB) and *must*
+# ship with the APK so the classifier's preprocessing matches the model's
+# training. Whitelist it back in.
+!android/app/src/main/assets/smart_turn/mel_filters_80x201.bin
+
 # Logs and crash dumps
 *.log
 hs_err_pid*.log
