@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -104,6 +105,25 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     onPick = vm::switchModel,
                     modifier = Modifier.weight(1f),
                 )
+                // Generic audio-settings affordance — neutral across
+                // backends because the dialog lets the user pick which
+                // TTS engine to use. Always shown.
+                var showTtsDialog by remember { mutableStateOf(false) }
+                IconButton(onClick = { showTtsDialog = true }) {
+                    Icon(
+                        Icons.Outlined.Tune,
+                        contentDescription = "TTS settings",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (showTtsDialog) {
+                    TtsSettingsDialog(
+                        initialBackend = vm.currentTtsBackend(),
+                        initialVoiceId = vm.currentVoiceId(),
+                        onApply = vm::applyTtsSettings,
+                        onDismiss = { showTtsDialog = false },
+                    )
+                }
                 if (state.modelReady && state.messages.isNotEmpty()) {
                     IconButton(onClick = vm::clearMessages) {
                         Icon(

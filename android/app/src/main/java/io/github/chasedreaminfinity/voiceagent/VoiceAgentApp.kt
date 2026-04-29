@@ -94,15 +94,28 @@ class VoiceAgentApp : Application() {
         // block onCreate. No-op if the encoder isn't loaded yet.
         appScope.launch { memory.ensureEmbeddingsBackfilled() }
 
+        // Force the TTS-backend preference back to ElevenLabs at every
+        // app start. The dialog's mid-session toggle still works (it
+        // writes the pref + calls [RoutingTtsEngine.reload]), but a
+        // fresh launch always begins with the cloud path so the user
+        // doesn't have to re-opt-in after a one-off "system only" test.
+        // The voice-ID pref ([PREF_ELEVENLABS_VOICE_ID]) persists
+        // normally — only the backend choice resets.
+        getSharedPreferences(ChatViewModel.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(ChatViewModel.PREF_TTS_BACKEND, RoutingTtsEngine.BACKEND_ELEVENLABS)
+            .apply()
+
         // Preload TTS at app start so the first voice-mode entry doesn't
-        // pay the ONNX-session-create + voice-tensor-decode + warm-up
-        // cost (~0.5–1 s on Snapdragon for the Kokoro path). System TTS
-        // also warms its TextToSpeech connection here. ChatViewModel
-        // awaits the resulting Deferred before using the engine, so a
-        // user who enters voice mode before init finishes still gets
-        // the right answer — they just wait the same time they would
-        // have anyway, only the wait happens earlier.
-        tts = RoutingTtsEngine(this)
+        // pay session-create + warm-up costs. ChatViewModel awaits
+        // [ttsInitJob] before using the engine, so a user who enters
+        // voice mode before init finishes still gets the right answer —
+        // they just wait the same time they would have anyway, only the
+        // wait happens earlier. [RoutingTtsEngine.fromContext] reads the
+        // ElevenLabs API key from BuildConfig and the user's TTS-backend
+        // preference from SharedPreferences before deciding which
+        // children to construct.
+        tts = RoutingTtsEngine.fromContext(this)
         ttsInitJob = appScope.async { tts.initialize() }
 
         // Smart-turn lives parallel to TTS init: the ONNX session

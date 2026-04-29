@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import io.github.chasedreaminfinity.voiceagent.BuildConfig
 import io.github.chasedreaminfinity.voiceagent.VoiceAgentApp
 import io.github.chasedreaminfinity.voiceagent.engine.AgentEngine
 import io.github.chasedreaminfinity.voiceagent.engine.HistoryTurn
@@ -19,7 +20,9 @@ import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import io.github.chasedreaminfinity.voiceagent.model.Message
 import io.github.chasedreaminfinity.voiceagent.voice.AudioCaptureEngine
 import io.github.chasedreaminfinity.voiceagent.voice.CameraEngine
+import io.github.chasedreaminfinity.voiceagent.voice.ElevenLabsVoices
 import io.github.chasedreaminfinity.voiceagent.voice.LanguageDetector
+import io.github.chasedreaminfinity.voiceagent.voice.RoutingTtsEngine
 import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
 import io.github.chasedreaminfinity.voiceagent.voice.SentenceExtractor
 import io.github.chasedreaminfinity.voiceagent.voice.TtsEngineApi
@@ -68,6 +71,11 @@ class ChatViewModel(
         }
         const val PREFS = "voice_agent"
         const val PREF_ACTIVE_MODEL = "active_model_file"
+        // TTS backend choice: "elevenlabs" (default; auto-fallback to
+        // system on HTTP failure) or "system" (force Android TextToSpeech).
+        // Used by RoutingTtsEngine.fromContext() and reload().
+        const val PREF_TTS_BACKEND = "tts_backend"
+        const val PREF_ELEVENLABS_VOICE_ID = "elevenlabs_voice_id"
 
         // Shown in the user-side bubble while AgentEngine.run(audio) pass-1
         // (transcribe) is in flight. Replaced by the onTranscript callback as
@@ -253,6 +261,38 @@ class ChatViewModel(
             .putString(PREF_ACTIVE_MODEL, profile.fileName)
             .apply()
     }
+
+    /**
+     * Persist the user's TTS backend choice and voice ID, then ask the
+     * routing engine to reload. Lazy: the change takes effect at the
+     * next turn's first-sentence LID call (no current turn is
+     * interrupted). Called from the TTS settings dialog's Apply button.
+     */
+    fun applyTtsSettings(backend: String, voiceId: String) {
+        val app = getApplication<VoiceAgentApp>()
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_TTS_BACKEND, backend)
+            .putString(PREF_ELEVENLABS_VOICE_ID, voiceId)
+            .apply()
+        app.tts.reload(app)
+    }
+
+    /** Snapshot of current TTS settings — used to seed the settings dialog. */
+    fun currentTtsBackend(): String =
+        getApplication<Application>()
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(PREF_TTS_BACKEND, RoutingTtsEngine.BACKEND_ELEVENLABS)
+            ?: RoutingTtsEngine.BACKEND_ELEVENLABS
+
+    fun currentVoiceId(): String =
+        getApplication<Application>()
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(PREF_ELEVENLABS_VOICE_ID, ElevenLabsVoices.DEFAULT_VOICE_ID)
+            ?: ElevenLabsVoices.DEFAULT_VOICE_ID
+
+    fun isElevenLabsConfigured(): Boolean =
+        BuildConfig.ELEVENLABS_API_KEY.isNotBlank()
 
     fun clearMessages() {
         val sessionId = memory.currentSession()

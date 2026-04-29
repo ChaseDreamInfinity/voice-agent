@@ -4,15 +4,17 @@ import java.util.Locale
 
 /**
  * Common contract for any TTS backend the voice-conversation pipeline can
- * drive. Two implementations exist:
+ * drive. Three implementations exist:
  *
- *  * [SystemTtsEngine] — Android `TextToSpeech`, used for every locale by
- *    default and for non-English locales always.
- *  * [KokoroTtsEngine] — on-device Kokoro-82M ONNX, used for English when
- *    its model files are present on the device.
+ *  * [ElevenLabsTtsEngine] — cloud HTTP streaming, default for all locales
+ *    when an API key is configured.
+ *  * [KokoroTtsEngine] — on-device Kokoro-82M ONNX, English only, behind
+ *    the [RoutingTtsEngine.KOKORO_ENABLED] feature flag.
+ *  * [SystemTtsEngine] — Android `TextToSpeech`, the fallback floor for
+ *    every locale.
  *
- * [RoutingTtsEngine] picks between them per-locale at first-sentence LID
- * time. Both implementations honor the same streaming + barge-in
+ * [RoutingTtsEngine] picks among them per-locale at first-sentence LID
+ * time. All implementations honor the same streaming + barge-in
  * semantics so [io.github.chasedreaminfinity.voiceagent.ui.chat.ChatViewModel]
  * doesn't care which one it's holding:
  *

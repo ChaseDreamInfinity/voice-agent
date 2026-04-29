@@ -1,4 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -7,6 +9,18 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
+
+// Read developer-local secrets from android/local.properties. The file is
+// gitignored (see repo .gitignore), so anything under it never leaves the
+// machine. ELEVENLABS_API_KEY drives the cloud TTS path; if unset, the
+// runtime falls open to system TTS for every locale (see RoutingTtsEngine).
+val localPropertiesFile = rootProject.file("local.properties")
+val localProperties = Properties().apply {
+    if (localPropertiesFile.exists()) {
+        FileInputStream(localPropertiesFile).use { load(it) }
+    }
+}
+val elevenLabsApiKey: String = localProperties.getProperty("ELEVENLABS_API_KEY", "")
 
 android {
     namespace = "io.github.chasedreaminfinity.voiceagent"
@@ -18,6 +32,11 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
+
+        // ElevenLabs API key piped in from local.properties. Empty string
+        // when unset → ElevenLabsTtsEngine.initialize() returns false and
+        // routing degrades to system TTS without any user-facing error.
+        buildConfigField("String", "ELEVENLABS_API_KEY", "\"$elevenLabsApiKey\"")
 
         // Ship arm64-v8a only — our target hardware is Snapdragon
         // (S26+ in particular). The encoder + tokenizer + LiteRT-LM
@@ -33,6 +52,13 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Sign release with the auto-generated debug keystore so
+            // `:app:installRelease` works for local sideload. NOT for
+            // Play Store distribution — replace with a real release
+            // keystore (signingConfigs.create("release") + KEYSTORE_PATH
+            // / KEYSTORE_PASSWORD wired via local.properties) before
+            // any external publish.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -43,6 +69,11 @@ android {
 
     buildFeatures {
         compose = true
+        // Required for the BuildConfig.ELEVENLABS_API_KEY field above to be
+        // generated. AGP 8.x defaults this to false to encourage Compose-
+        // only builds; we opt in explicitly because the TTS layer reads the
+        // key at runtime.
+        buildConfig = true
     }
 
     androidResources {

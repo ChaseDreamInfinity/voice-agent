@@ -42,3 +42,9 @@ key.properties
 # Logs and crash dumps
 *.log
 hs_err_pid*.log
+
+# Profiling artifacts (latency runs, charts, reports). Keep under
+# scripts/profiling/ but never commit — files are dev-machine specific
+# and large.
+scripts/profiling/out/
+scripts/profiling/runs/
