@@ -20,6 +20,7 @@ import io.github.chasedreaminfinity.voiceagent.memory.MemoryStore
 import io.github.chasedreaminfinity.voiceagent.model.Message
 import io.github.chasedreaminfinity.voiceagent.voice.AudioCaptureEngine
 import io.github.chasedreaminfinity.voiceagent.voice.CameraEngine
+import io.github.chasedreaminfinity.voiceagent.voice.ElevenLabsModels
 import io.github.chasedreaminfinity.voiceagent.voice.ElevenLabsVoices
 import io.github.chasedreaminfinity.voiceagent.voice.LanguageDetector
 import io.github.chasedreaminfinity.voiceagent.voice.RoutingTtsEngine
@@ -76,6 +77,7 @@ class ChatViewModel(
         // Used by RoutingTtsEngine.fromContext() and reload().
         const val PREF_TTS_BACKEND = "tts_backend"
         const val PREF_ELEVENLABS_VOICE_ID = "elevenlabs_voice_id"
+        const val PREF_ELEVENLABS_MODEL = "elevenlabs_model"
 
         // Shown in the user-side bubble while AgentEngine.run(audio) pass-1
         // (transcribe) is in flight. Replaced by the onTranscript callback as
@@ -263,17 +265,19 @@ class ChatViewModel(
     }
 
     /**
-     * Persist the user's TTS backend choice and voice ID, then ask the
-     * routing engine to reload. Lazy: the change takes effect at the
-     * next turn's first-sentence LID call (no current turn is
-     * interrupted). Called from the TTS settings dialog's Apply button.
+     * Persist the user's TTS backend choice, voice ID, and ElevenLabs
+     * model, then ask the routing engine to reload. Lazy: the change
+     * takes effect at the next turn's first-sentence LID call (no
+     * current turn is interrupted). Called from the TTS settings
+     * dialog's Apply button.
      */
-    fun applyTtsSettings(backend: String, voiceId: String) {
+    fun applyTtsSettings(backend: String, voiceId: String, modelId: String) {
         val app = getApplication<VoiceAgentApp>()
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(PREF_TTS_BACKEND, backend)
             .putString(PREF_ELEVENLABS_VOICE_ID, voiceId)
+            .putString(PREF_ELEVENLABS_MODEL, modelId)
             .apply()
         app.tts.reload(app)
     }
@@ -290,6 +294,12 @@ class ChatViewModel(
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(PREF_ELEVENLABS_VOICE_ID, ElevenLabsVoices.DEFAULT_VOICE_ID)
             ?: ElevenLabsVoices.DEFAULT_VOICE_ID
+
+    fun currentModelId(): String =
+        getApplication<Application>()
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(PREF_ELEVENLABS_MODEL, ElevenLabsModels.DEFAULT_MODEL_ID)
+            ?: ElevenLabsModels.DEFAULT_MODEL_ID
 
     fun isElevenLabsConfigured(): Boolean =
         BuildConfig.ELEVENLABS_API_KEY.isNotBlank()

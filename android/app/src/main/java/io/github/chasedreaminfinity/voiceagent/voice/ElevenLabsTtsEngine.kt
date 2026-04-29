@@ -48,14 +48,17 @@ import kotlin.coroutines.coroutineContext
 class ElevenLabsTtsEngine(
     private val apiKey: String,
     voiceId: String = ElevenLabsVoices.DEFAULT_VOICE_ID,
+    modelId: String = ElevenLabsModels.DEFAULT_MODEL_ID,
     private val onFallbackNeeded: () -> Unit = {},
     private val httpExecutor: HttpExecutor = DefaultHttpExecutor,
 ) : TtsEngineApi {
 
-    // Mutable so the settings dialog can switch voices at runtime via
-    // [setVoiceId] without rebuilding the whole engine. @Volatile because
-    // setVoiceId fires on Main while [processJob] reads on IO.
+    // Mutable so the settings dialog can switch voices and models at
+    // runtime via [setVoiceId] / [setModelId] without rebuilding the
+    // whole engine. @Volatile because setters fire on Main while
+    // [processJob] reads on IO.
     @Volatile private var voiceId: String = voiceId
+    @Volatile private var modelId: String = modelId
 
     private val player = Pcm16AudioTrackPlayer()
     private val workerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -83,7 +86,11 @@ class ElevenLabsTtsEngine(
         }
         startWorker()
         ready = true
-        Log.i(TAG, "ElevenLabs ready (voice=${ElevenLabsVoices.displayNameFor(voiceId)})")
+        Log.i(
+            TAG,
+            "ElevenLabs ready (voice=${ElevenLabsVoices.displayNameFor(voiceId)}, " +
+                "model=${ElevenLabsModels.displayNameFor(modelId)})",
+        )
         return true
     }
 
@@ -128,15 +135,31 @@ class ElevenLabsTtsEngine(
     }
 
     /**
-     * Update the voice ID used for subsequent [speak] calls. Takes
-     * effect at the next sentence — any chunks already enqueued in the
-     * worker channel finish with the previous voice, which is the
-     * desired behavior (don't swap voices mid-reply).
+     * Update the voice ID used for subsequent HTTP requests. Takes
+     * effect at the next request the worker builds — `processJob` reads
+     * `voiceId` at request-construction time, so any sentence still in
+     * the channel (not yet streaming) will switch to the new voice
+     * immediately. The single sentence whose connection is already
+     * open finishes on the previous voice. Settings-dialog UX: switch
+     * is effectively immediate; users don't see a mid-reply voice
+     * swap because the dialog is only opened between turns.
      */
     fun setVoiceId(newVoiceId: String) {
         if (newVoiceId == voiceId) return
         Log.i(TAG, "voice change: ${ElevenLabsVoices.displayNameFor(voiceId)} → ${ElevenLabsVoices.displayNameFor(newVoiceId)}")
         voiceId = newVoiceId
+    }
+
+    /**
+     * Update the ElevenLabs `model_id` used for subsequent HTTP
+     * requests. Same semantics as [setVoiceId]: takes effect at the
+     * next request built by the worker; the in-flight streaming
+     * sentence (if any) finishes on the previous model.
+     */
+    fun setModelId(newModelId: String) {
+        if (newModelId == modelId) return
+        Log.i(TAG, "model change: ${ElevenLabsModels.displayNameFor(modelId)} → ${ElevenLabsModels.displayNameFor(newModelId)}")
+        modelId = newModelId
     }
 
     override fun shutdown() {
@@ -197,7 +220,7 @@ class ElevenLabsTtsEngine(
             conn.setRequestProperty("Accept", "audio/pcm")
             val body = JSON.encodeToString(
                 ElevenLabsRequest.serializer(),
-                ElevenLabsRequest(text = text),
+                ElevenLabsRequest(text = text, model_id = modelId),
             )
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             status = conn.responseCode
@@ -247,7 +270,7 @@ class ElevenLabsTtsEngine(
     @Serializable
     internal data class ElevenLabsRequest(
         val text: String,
-        val model_id: String = MODEL_ID,
+        val model_id: String,
     )
 
     /**
@@ -267,11 +290,6 @@ class ElevenLabsTtsEngine(
         private const val TAG = "ElevenLabsTtsEngine"
         private const val BASE_URL = "https://api.elevenlabs.io/v1/text-to-speech"
         private const val OUTPUT_FORMAT = "pcm_16000"
-        // Multilingual low-latency model. ~300 ms TTFB for short
-        // sentences over 4G/5G. Higher-quality eleven_multilingual_v2
-        // costs ~600-1000 ms TTFB; not worth the perceived delay for
-        // turn-by-turn voice conversation.
-        private const val MODEL_ID = "eleven_turbo_v2_5"
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 15_000
         private const val BUFFER_BYTES = 4 * 1024
@@ -279,8 +297,13 @@ class ElevenLabsTtsEngine(
         private val JSON = Json { encodeDefaults = true }
 
         /** Test-only: build the JSON request body for a sentence chunk. */
-        internal fun buildRequestBody(text: String): String =
-            JSON.encodeToString(ElevenLabsRequest.serializer(), ElevenLabsRequest(text = text))
+        internal fun buildRequestBody(
+            text: String,
+            modelId: String = ElevenLabsModels.DEFAULT_MODEL_ID,
+        ): String = JSON.encodeToString(
+            ElevenLabsRequest.serializer(),
+            ElevenLabsRequest(text = text, model_id = modelId),
+        )
 
         /**
          * Read 16-bit LE PCM bytes from [input], decode to int16, and

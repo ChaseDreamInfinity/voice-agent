@@ -120,6 +120,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     TtsSettingsDialog(
                         initialBackend = vm.currentTtsBackend(),
                         initialVoiceId = vm.currentVoiceId(),
+                        initialModelId = vm.currentModelId(),
                         onApply = vm::applyTtsSettings,
                         onDismiss = { showTtsDialog = false },
                     )

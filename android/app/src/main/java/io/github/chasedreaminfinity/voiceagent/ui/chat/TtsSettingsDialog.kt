@@ -30,27 +30,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
+import io.github.chasedreaminfinity.voiceagent.voice.ElevenLabsModels
 import io.github.chasedreaminfinity.voiceagent.voice.ElevenLabsVoices
 import io.github.chasedreaminfinity.voiceagent.voice.RoutingTtsEngine
 
 /**
- * Two-control settings dialog: backend toggle + voice picker. Mirrors
- * [ModelPicker]'s style. Apply persists via
+ * Three-control settings dialog: backend toggle + voice picker +
+ * ElevenLabs model picker. Mirrors the existing model-picker style
+ * from `ChatScreen.ModelPicker`. Apply persists via
  * [ChatViewModel.applyTtsSettings] which writes SharedPreferences and
  * triggers [RoutingTtsEngine.reload].
  *
- * Voice picker is greyed out (and disabled) when System TTS is the
- * selected backend — voice ID is meaningless for the Android engine.
+ * Voice and model pickers are greyed out (and disabled) when System
+ * TTS is the selected backend — both are ElevenLabs-specific.
  */
 @Composable
 fun TtsSettingsDialog(
     initialBackend: String,
     initialVoiceId: String,
-    onApply: (backend: String, voiceId: String) -> Unit,
+    initialModelId: String,
+    onApply: (backend: String, voiceId: String, modelId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var backend by remember { mutableStateOf(initialBackend) }
     var voiceId by remember { mutableStateOf(initialVoiceId) }
+    var modelId by remember { mutableStateOf(initialModelId) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -77,10 +81,18 @@ fun TtsSettingsDialog(
                     enabled = backend == RoutingTtsEngine.BACKEND_ELEVENLABS,
                     onPick = { voiceId = it },
                 )
+                Spacer(Modifier.height(12.dp))
+                Text("Model", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                ModelPicker(
+                    modelId = modelId,
+                    enabled = backend == RoutingTtsEngine.BACKEND_ELEVENLABS,
+                    onPick = { modelId = it },
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(backend, voiceId); onDismiss() }) {
+            TextButton(onClick = { onApply(backend, voiceId, modelId); onDismiss() }) {
                 Text("Apply")
             }
         },
@@ -154,6 +166,58 @@ private fun VoicePicker(
                     onClick = {
                         expanded = false
                         onPick(v.id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelPicker(
+    modelId: String,
+    enabled: Boolean,
+    onPick: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val activeName = ElevenLabsModels.displayNameFor(modelId)
+    Box {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            tonalElevation = 1.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled) { expanded = true },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = activeName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    Icons.Filled.ArrowDropDown,
+                    contentDescription = null,
+                    tint = if (enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            ElevenLabsModels.PRESETS.forEach { m ->
+                DropdownMenuItem(
+                    text = { Text(m.displayName) },
+                    onClick = {
+                        expanded = false
+                        onPick(m.id)
                     },
                 )
             }

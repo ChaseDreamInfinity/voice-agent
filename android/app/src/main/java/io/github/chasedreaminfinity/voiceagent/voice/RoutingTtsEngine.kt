@@ -162,6 +162,10 @@ class RoutingTtsEngine(
             ChatViewModel.PREF_ELEVENLABS_VOICE_ID,
             ElevenLabsVoices.DEFAULT_VOICE_ID,
         ) ?: ElevenLabsVoices.DEFAULT_VOICE_ID
+        val modelId = prefs.getString(
+            ChatViewModel.PREF_ELEVENLABS_MODEL,
+            ElevenLabsModels.DEFAULT_MODEL_ID,
+        ) ?: ElevenLabsModels.DEFAULT_MODEL_ID
 
         val newEnabled = backend == BACKEND_ELEVENLABS &&
             elevenLabsTts != null &&
@@ -170,7 +174,9 @@ class RoutingTtsEngine(
             Log.i(TAG, "reload: elevenLabsEnabled $elevenLabsEnabled → $newEnabled")
             elevenLabsEnabled = newEnabled
         }
-        (elevenLabsTts as? ElevenLabsTtsEngine)?.setVoiceId(voiceId)
+        val concrete = elevenLabsTts as? ElevenLabsTtsEngine
+        concrete?.setVoiceId(voiceId)
+        concrete?.setModelId(modelId)
     }
 
     companion object {
@@ -204,6 +210,16 @@ class RoutingTtsEngine(
                 ChatViewModel.PREF_ELEVENLABS_VOICE_ID,
                 ElevenLabsVoices.DEFAULT_VOICE_ID,
             ) ?: ElevenLabsVoices.DEFAULT_VOICE_ID
+            // An absent PREF_ELEVENLABS_MODEL means either a fresh
+            // install or a user upgrading from a build before the model
+            // picker existed. Both should default to whatever
+            // [ElevenLabsModels.DEFAULT_MODEL_ID] currently is —
+            // intentionally promoting prior installs to the new
+            // default rather than pinning them to the previous literal.
+            val modelId = prefs.getString(
+                ChatViewModel.PREF_ELEVENLABS_MODEL,
+                ElevenLabsModels.DEFAULT_MODEL_ID,
+            ) ?: ElevenLabsModels.DEFAULT_MODEL_ID
 
             val sys = SystemTtsEngine(context)
             val kok = KokoroTtsEngine(context)
@@ -217,6 +233,7 @@ class RoutingTtsEngine(
                 ElevenLabsTtsEngine(
                     apiKey = apiKey,
                     voiceId = voiceId,
+                    modelId = modelId,
                     onFallbackNeeded = { router.onElevenLabsFallback() },
                 )
             } else null

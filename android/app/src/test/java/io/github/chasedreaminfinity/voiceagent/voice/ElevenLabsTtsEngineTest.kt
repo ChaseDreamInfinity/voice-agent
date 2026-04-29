@@ -33,12 +33,26 @@ class ElevenLabsTtsEngineTest {
     }
 
     @Test
-    fun `request body has text and model_id fields`() {
+    fun `request body has text and model_id fields with default model`() {
         val body = ElevenLabsTtsEngine.buildRequestBody("hello world")
         val obj = Json.parseToJsonElement(body).jsonObject
         assertEquals("hello world", obj["text"]?.jsonPrimitive?.content)
-        // The default model is the multilingual turbo variant — if it
-        // ever changes, this assertion is the canary.
+        // Default model id is whatever ElevenLabsModels currently
+        // recommends — pinning the constant rather than the literal so
+        // a future swap doesn't silently break the contract.
+        assertEquals(
+            ElevenLabsModels.DEFAULT_MODEL_ID,
+            obj["model_id"]?.jsonPrimitive?.content,
+        )
+    }
+
+    @Test
+    fun `request body honors explicit model id`() {
+        val body = ElevenLabsTtsEngine.buildRequestBody(
+            text = "hello",
+            modelId = "eleven_turbo_v2_5",
+        )
+        val obj = Json.parseToJsonElement(body).jsonObject
         assertEquals("eleven_turbo_v2_5", obj["model_id"]?.jsonPrimitive?.content)
     }
 
@@ -57,6 +71,18 @@ class ElevenLabsTtsEngineTest {
         engine.setVoiceId("v1")
         // Switching to a real voice doesn't crash either.
         engine.setVoiceId(ElevenLabsVoices.DEFAULT_VOICE_ID)
+    }
+
+    @Test
+    fun `setModelId is no-op when value unchanged`() {
+        val engine = ElevenLabsTtsEngine(
+            apiKey = "",
+            modelId = ElevenLabsModels.DEFAULT_MODEL_ID,
+        )
+        engine.setModelId(ElevenLabsModels.DEFAULT_MODEL_ID)
+        engine.setModelId(ElevenLabsModels.DEFAULT_MODEL_ID)
+        // Switching to a different real preset is also non-throwing.
+        engine.setModelId("eleven_turbo_v2_5")
     }
 
     @Test
