@@ -9,11 +9,16 @@ Multi-platform monorepo. Today only `android/` exists; `ios/` and `shared/` are 
 ```
 voice-agent/
   android/      # Kotlin / Jetpack Compose app — the only active module
-  ios/          # (future) Swift port
-  shared/       # (future) cross-platform assets
+  docs/         # architecture diagrams (SVG)
+  LICENSES/     # third-party license texts (fonts, vendored binaries)
+  scripts/      # dev profiling scripts (gitignored output)
   CLAUDE.md
+  LICENSE       # Apache 2.0
+  NOTICE        # third-party attribution roll
   README.md
 ```
+
+`ios/` and `shared/` are planned but not yet created.
 
 All paths in this file are relative to the repo root unless noted. All Gradle commands run from `android/`.
 
@@ -200,3 +205,5 @@ JVM unit tests (211 total), no emulator required:
 - `BuiltinToolsTest` (in `tools/`): invokes `BuiltinTools().getCurrentTime()` / `calculate(...)` directly and asserts the returned `Map<String, *>` shape. Arithmetic parser edge cases (precedence, associativity, parens, unary minus, error paths) are embedded here.
 - `MemoryStoreTest`: tier CRUD + persistence round-trips + `buildContext()` formatting. Uses `TemporaryFolder` to give each test a fresh storage dir; this is why `MemoryStore` exposes an internal `(File)` constructor alongside the public `(Context)` one.
 - `MemoryToolsTest`: covers `rememberFact` / `forgetFact` / `noteThis` happy paths plus key normalization (lowercase + trim) and unknown-category fallback to `OTHER`. The `runBlocking` in the tool methods means tests can call them directly without `runTest`.
+- `EmbeddingIndexTest`: 4 tests covering sorted cosine retrieval, `remove()` eliminating a key from results, `k` bound enforcement, and empty-index edge case.
+- `MigrationFromJsonTest`: 4 tests covering the one-shot `facts.json` / `episodes.json` → Room migration in `MemoryStore` — ingest into DAOs, file rename after migration, idempotence (no double-insert on second construction), and `null migrationRoot` no-op.

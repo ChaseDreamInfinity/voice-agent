@@ -1,0 +1,96 @@
+Voice Agent
+Copyright 2026 ChaseDreamInfinity
+
+This product includes software from the following projects. Their
+respective licenses apply to those portions of the distribution.
+
+
+== Apache License 2.0 ==
+
+The full text of the Apache License 2.0 is in the LICENSE file.
+
+- LiteRT-LM (com.google.ai.edge.litertlm) — Google
+  https://github.com/google-ai-edge/LiteRT-LM
+- Jetpack Compose (androidx.compose.*) — Google
+- Activity Compose (androidx.activity:activity-compose) — Google
+- Lifecycle (androidx.lifecycle:*) — Google
+- Room (androidx.room:*) — Google
+- CameraX (androidx.camera:*) — Google
+- ML Kit Language Identification (com.google.mlkit:language-id) — Google
+  Bundled on-device language-id model (~3 MB) is included in the APK
+  via the Gradle dependency.
+- Kotlin Coroutines (org.jetbrains.kotlinx:kotlinx-coroutines-android)
+  — JetBrains
+- Kotlin Serialization (org.jetbrains.kotlinx:kotlinx-serialization-json)
+  — JetBrains
+- DJL HuggingFace Tokenizers (ai.djl.huggingface:tokenizers,
+  ai.djl.android:tokenizer-native) — Amazon Web Services
+  Java wrapper around the HuggingFace tokenizers Rust crate
+  (also Apache 2.0): https://github.com/huggingface/tokenizers
+
+
+== MIT License ==
+
+- ONNX Runtime Android (com.microsoft.onnxruntime:onnxruntime-android)
+  — Microsoft
+  https://github.com/microsoft/onnxruntime
+- android-vad — Silero variant
+  (com.github.gkonovalov.android-vad:silero) — Georgiy Konovalov
+  https://github.com/gkonovalov/android-vad
+  Wraps the Silero VAD model (also MIT-licensed) by Silero Team.
+
+
+== BSD 2-Clause License ==
+
+- JTransforms 3.1 (com.github.wendykierp:JTransforms) — Piotr Wendykier
+  Pure-Java FFT library.
+  https://github.com/wendykierp/JTransforms
+
+
+== Other ==
+
+- libc++_shared.so — LLVM Project
+  Vendored binary at android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so.
+  Apache 2.0 with LLVM Exceptions. See LICENSES/libcxx_shared-NOTICE.md
+  for provenance and replacement instructions.
+
+- Inter font — Rasmus Andersson
+  SIL Open Font License 1.1. See LICENSES/Inter-OFL.txt.
+
+- Fraunces font — Phaedra Charles, Lizy Gershenzon, Travis Kochel,
+  Production Type
+  SIL Open Font License 1.1. See LICENSES/Fraunces-OFL.txt.
+
+
+== Cloud services ==
+
+The app optionally calls the following third-party HTTP services. No
+client SDK or library is bundled — the integration is via standard
+`HttpURLConnection` requests with a developer-supplied API key — but the
+service's terms apply to any traffic the app generates.
+
+- ElevenLabs Text-to-Speech — ElevenLabs Inc.
+  https://elevenlabs.io/terms-of-service
+  Used by `ElevenLabsTtsEngine` when `ELEVENLABS_API_KEY` is set in
+  `android/local.properties`. Without a key, the app does not contact
+  this service and falls open to Android `TextToSpeech`.
+
+
+== Models pushed to the device (NOT redistributed in this repo) ==
+
+The following model weights are downloaded by the developer and pushed
+to the device via `adb push`; they are not bundled in the APK or
+distributed in this repository. Their licenses apply to whichever copies
+the developer obtains, and any redistribution is governed by the
+upstream project's terms.
+
+- Gemma 4 (E4B / E2B) — Google
+  Gemma Terms of Use. https://ai.google.dev/gemma/terms
+- Pipecat smart-turn-v3 ONNX — Pipecat AI
+  https://github.com/pipecat-ai/smart-turn (BSD 2-Clause)
+- Kokoro-82M ONNX — hexgrad
+  https://huggingface.co/hexgrad/Kokoro-82M (Apache 2.0)
+- Sentence-Transformers paraphrase-multilingual-MiniLM-L12-v2 — UKPLab /
+  HuggingFace community
+  https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+  (Apache 2.0)

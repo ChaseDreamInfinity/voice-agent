@@ -17,10 +17,11 @@ The model itself is **not** bundled in the APK. You push it to the device once b
 ```
 voice-agent/
   android/      # Kotlin / Jetpack Compose app
-  ios/          # (future) Swift port
-  shared/       # (future) cross-platform assets
-  LICENSES/     # third-party license texts (fonts)
+  docs/         # architecture diagrams (SVG)
+  LICENSES/     # third-party license texts (fonts, vendored binaries)
   CLAUDE.md     # architecture, constraints, gotchas
+  LICENSE       # Apache 2.0
+  NOTICE        # third-party attribution
   README.md
 ```
 
@@ -113,9 +114,15 @@ runtime, Apache 2.0 + LLVM exceptions) — required by DJL's tokenizer JNI; see
 [`LICENSES/libcxx_shared-NOTICE.md`](LICENSES/libcxx_shared-NOTICE.md) for
 provenance and replacement instructions.
 
-LiteRT-LM, android-vad, Room, ONNX Runtime, DJL HuggingFace tokenizers, and
-ML Kit Language ID are pulled as Gradle dependencies; their licenses apply.
+Runtime dependencies pulled via Gradle (LiteRT-LM, ONNX Runtime, android-vad,
+Compose, Room, CameraX, kotlinx, DJL tokenizers, ML Kit Language ID,
+JTransforms) are listed with their respective licenses in [`NOTICE`](NOTICE).
+The model weights (Gemma 4, smart-turn, Kokoro, sentence encoder) are
+**not** bundled in this repo or in the APK — they're downloaded and pushed
+to the device by the developer; see [`NOTICE`](NOTICE) for upstream
+attribution and licenses.
 
 ## License
 
-(To be added — picking a license is on the short-term TODO. Until then, all rights reserved.)
+Apache License 2.0 — see [`LICENSE`](LICENSE). Third-party attribution
+lives in [`NOTICE`](NOTICE) and per-asset texts under [`LICENSES/`](LICENSES/).
