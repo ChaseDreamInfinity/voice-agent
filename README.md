@@ -1,8 +1,19 @@
 # Voice Agent
 
-On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS goes through a three-backend routing layer: [ElevenLabs](https://elevenlabs.io) cloud streaming (default when an API key is configured; set `ELEVENLABS_API_KEY` in `android/local.properties`), on-device [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) ONNX for English (wired up but feature-flagged off via `RoutingTtsEngine.KOKORO_ENABLED = false`), and Android `TextToSpeech` as the fallback floor. Agentic tool-calling loop, tiered memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
+On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS goes through a three-backend routing layer with an in-app settings dialog: [ElevenLabs](https://elevenlabs.io) cloud streaming (default when an API key is configured), on-device [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) ONNX for English (wired up but feature-flagged off via `RoutingTtsEngine.KOKORO_ENABLED = false`), and Android `TextToSpeech` as the fallback floor. Agentic tool-calling (time, arithmetic, navigation, plus tiered memory tools), durable Room-backed memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
 > **Status:** early. Push-to-talk, text chat, and a hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies) work end-to-end on a Snapdragon 8 Elite. Barge-in works during both THINKING and SPEAKING: THINKING-phase interrupts cancel immediately; SPEAKING-phase interrupts are filtered by an on-device smart-turn classifier (backchannel vs. real interrupt), with a 2 s sustained-voicing fast-path as a fallback when the model file isn't present. iOS port is deferred.
+
+## What it does
+
+- **Voice-conversation mode** (hands-free): mic stays open through the assistant's reply; barge-in works mid-TTS, filtered by an on-device smart-turn classifier so backchannels like "uh-huh" don't interrupt.
+- **Push-to-talk text mode**: tap-to-talk via Android `SpeechRecognizer`; silent text reply.
+- **Optional vision channel**: in voice-conversation mode, toggle the camera on and ask spoken questions about the lens view ("what is this?"); a single CameraX frame is threaded into the LLM alongside the transcript.
+- **Multilingual TTS**: language detected from each reply via on-device ML Kit; voice routed to ElevenLabs (default), Kokoro (English-only, on-device, currently feature-flagged off), or Android `TextToSpeech` (fallback floor).
+- **In-app TTS settings**: Tune-icon button in the top app bar opens a dialog to switch backend (ElevenLabs / system), ElevenLabs voice (4 multilingual presets), and ElevenLabs model (`eleven_v3` default for expressiveness, or `eleven_turbo_v2_5` for low-latency).
+- **Agentic tool-calling**: the model can call built-in tools (`getCurrentTime`, `calculate`, `navigateTo`) and memory tools (`rememberFact`, `forgetFact`, `noteThis`, `recallFact`) mid-turn.
+- **Tiered persistent memory**: facts (durable, key-indexed), episodes (per-session summaries), and working notes (in-process). Optional on-device sentence encoder enables semantic top-k retrieval; falls back to recency without it.
+- **Model picker**: switch between Gemma 4 E4B and E2B at runtime from the chat header; choice persists across launches.
 
 ## Hardware requirements
 
@@ -25,7 +36,11 @@ voice-agent/
   README.md
 ```
 
-## Build
+## Setup
+
+The app needs two things to run end-to-end: an installed APK and a Gemma model file pushed to the device's app sandbox. ElevenLabs cloud TTS, the smart-turn classifier, the sentence encoder, and the on-device Kokoro voice are all optional — fail-open with explicit graceful degradation when not present.
+
+### Build the APK
 
 Prereqs: Android Studio (bundles the JetBrains Runtime 21 needed by the Gradle daemon), Android SDK 36, a connected Snapdragon-class Android device.
 
@@ -36,7 +51,7 @@ cd android
 
 The first build pulls down the Gradle wrapper and dependencies (~5 min on a cold cache). Subsequent incremental builds finish in seconds. See `CLAUDE.md` for full Gradle command syntax and a note on the JBR path override if your Android Studio isn't at `/Applications/Android Studio.app`.
 
-### Push the model to the device
+### Push the LLM model to the device (required)
 
 Download `gemma-4-E4B-it.litertlm` from Hugging Face (search `litert-community/gemma-4-E4B-it-litert-lm`), then:
 
@@ -46,6 +61,31 @@ adb push gemma-4-E4B-it.litertlm \
 ```
 
 The app auto-loads the model from that path on launch. E2B is also supported; push it to the same directory and switch via the in-app model picker.
+
+### Add an ElevenLabs API key (optional, enables cloud TTS)
+
+Without a key, every TTS turn falls back to Android's built-in `TextToSpeech` and the app remains fully functional. To enable the higher-quality cloud path:
+
+1. Create an account at [elevenlabs.io](https://elevenlabs.io) and copy an API key.
+2. Add a single line to `android/local.properties` (gitignored):
+   ```
+   ELEVENLABS_API_KEY=sk_...
+   ```
+3. Rebuild and reinstall. The key is read at build time via `BuildConfig` and never leaves the device except as the `xi-api-key` HTTP header on requests to `api.elevenlabs.io`.
+
+Switch backend / voice / model in-app via the Tune-icon button in the top bar — no rebuild needed once the key is wired.
+
+### Push the smart-turn classifier (optional, semantic backchannel filtering)
+
+Without this file, mid-TTS barge-in still works via a 2-second sustained-voicing fast-path, but short utterances during the assistant's reply are dropped as backchannels regardless of intent. Push the smart-turn-v3 ONNX model to enable real-time turn-completion classification:
+
+```bash
+# ~8.7 MB int8 ONNX from pipecat-ai/smart-turn-v3 on Hugging Face
+adb push smart-turn-v3.1-cpu.onnx \
+  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/smart_turn/model.onnx
+```
+
+The Whisper mel filterbank (63 KB) needed for preprocessing ships in the APK under `assets/smart_turn/`; only the model file needs to be pushed.
 
 ### Push the sentence encoder (optional, enables semantic memory retrieval)
 
@@ -88,6 +128,27 @@ adb push phoneme_dict.json \
 If any of those files are missing or fail to load, the routing layer silently falls back to `TextToSpeech` for English — same fail-open contract as the encoder. The routing decision is made at first-sentence language detection time, so English voice-mode replies pick Kokoro, Chinese / Japanese / etc. continue to use the system voice.
 
 Light text normalization runs only on the Kokoro path (currencies, percentages, ordinals, abbreviations, URLs, etc.) — system TTS does its own. See `voice/EnglishTextNormalizer.kt` for scope.
+
+## Using the app
+
+**First launch.** The app requests microphone and camera permissions up front. Either denial degrades the corresponding feature gracefully (the camera-toggle button hides; the voice modes show an error toast). Push the LLM model file before launching, or the chat header will show a "Model file not found" error until the file is in place.
+
+**Push-to-talk text mode** is the default. Tap the mic icon next to the text input, speak, then watch the response render as text. The reply is silent.
+
+**Voice-conversation mode** is hands-free: tap the voice-mode icon next to the input to enter, then just talk — voice activity detection handles endpointing. The phase pill at the bottom shows `Listening / Thinking / Speaking`. Tap the same icon again to exit. Barge-in works during both `Thinking` (immediate cancel) and `Speaking` (smart-turn-classified — say "stop" to interrupt; backchannels like "yeah" / "uh-huh" don't).
+
+**Vision channel.** Inside voice-conversation mode, tap the camera icon to toggle a live preview. The next utterance captures a single frame at endpoint and threads it into the LLM alongside the transcript — useful for "what is this?" / "is this a Granny Smith?" questions. A second icon flips between front and back camera.
+
+**Switch models.** Tap the model name in the chat header to pick between Gemma 4 E4B and E2B. The chat clears (cross-model context isn't safe to carry); the choice persists across launches.
+
+**TTS settings.** Tap the Tune icon in the top bar to:
+- Switch between ElevenLabs (with auto-fallback to system TTS) and system-only.
+- Pick an ElevenLabs voice from four multilingual presets.
+- Pick the ElevenLabs model (`eleven_v3` for expressiveness, ~690 ms TTFB; or `eleven_turbo_v2_5` for low-latency, ~350 ms TTFB).
+
+The backend choice is session-scoped (resets to ElevenLabs on every app launch); voice and model both persist.
+
+**Tool calls happen mid-conversation.** Asking "what time is it" triggers `getCurrentTime`; "calculate 17% of 240" triggers `calculate`; "navigate to nearest coffee shop" opens turn-by-turn directions in Maps; saying "remember my favorite food is Thai curry" triggers `rememberFact`. The next session sees the fact via the memory context block. Tapping the `+` icon in the header clears the chat and summarizes the session into an episode for future recall.
 
 ## Test
 
