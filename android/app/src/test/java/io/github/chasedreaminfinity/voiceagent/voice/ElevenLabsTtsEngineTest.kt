@@ -86,6 +86,27 @@ class ElevenLabsTtsEngineTest {
     }
 
     @Test
+    fun `setApiKey blank-to-blank is no-op and reports unavailable`() {
+        val engine = ElevenLabsTtsEngine(apiKey = "")
+        // Blank → blank: no transition, still unavailable.
+        assertFalse(engine.setApiKey(""))
+        assertFalse(engine.isAvailable())
+    }
+
+    @Test
+    fun `setApiKey from blank-to-set leaves engine pending init`() {
+        val engine = ElevenLabsTtsEngine(apiKey = "")
+        // The setter itself does not initialize (initialize is suspend
+        // and runs on IO via the routing layer's lateInitScope), so the
+        // engine still reports unavailable until the caller invokes
+        // initialize. The setter returns the post-set state.
+        assertFalse(engine.setApiKey("sk_test_value"))
+        assertFalse(engine.isAvailable())
+        // Caller (RoutingTtsEngine.reload) is expected to call
+        // initialize() to flip availability — covered on-device.
+    }
+
+    @Test
     fun `stop before init is safe`() {
         // No init → no worker → no AudioTrack. stop() must not throw.
         val engine = ElevenLabsTtsEngine(apiKey = "", voiceId = "v1")

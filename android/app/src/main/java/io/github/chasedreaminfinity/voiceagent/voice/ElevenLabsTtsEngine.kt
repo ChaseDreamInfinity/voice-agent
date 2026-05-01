@@ -46,17 +46,17 @@ import kotlin.coroutines.coroutineContext
  * (which is gitignored) via [io.github.chasedreaminfinity.voiceagent.BuildConfig].
  */
 class ElevenLabsTtsEngine(
-    private val apiKey: String,
+    apiKey: String,
     voiceId: String = ElevenLabsVoices.DEFAULT_VOICE_ID,
     modelId: String = ElevenLabsModels.DEFAULT_MODEL_ID,
     private val onFallbackNeeded: () -> Unit = {},
     private val httpExecutor: HttpExecutor = DefaultHttpExecutor,
 ) : TtsEngineApi {
 
-    // Mutable so the settings dialog can switch voices and models at
-    // runtime via [setVoiceId] / [setModelId] without rebuilding the
-    // whole engine. @Volatile because setters fire on Main while
-    // [processJob] reads on IO.
+    // Mutable so the settings dialog can swap key, voice, or model at
+    // runtime without rebuilding the whole engine. @Volatile because
+    // setters fire on Main while [processJob] reads on IO.
+    @Volatile private var apiKey: String = apiKey
     @Volatile private var voiceId: String = voiceId
     @Volatile private var modelId: String = modelId
 
@@ -71,15 +71,23 @@ class ElevenLabsTtsEngine(
     @Volatile private var turnActive: Boolean = false
     @Volatile private var ready: Boolean = false
 
+    /**
+     * Initialize once the API key is present. Idempotent — safe to call
+     * a second time after [setApiKey] flips the key from blank → set
+     * (the player + worker only get constructed on the first non-blank
+     * call). When the key is blank, returns false and the engine sits
+     * dormant; subsequent setApiKey() with a real key re-attempts init.
+     */
     override suspend fun initialize(): Boolean {
         if (apiKey.isBlank()) {
             Log.i(
                 TAG,
-                "ELEVENLABS_API_KEY is blank — ElevenLabs TTS disabled. " +
-                    "Set ELEVENLABS_API_KEY in android/local.properties to enable.",
+                "ELEVENLABS_API_KEY is blank — ElevenLabs TTS disabled. Set it " +
+                    "in android/local.properties or in the in-app TTS settings dialog.",
             )
             return false
         }
+        if (ready) return true
         if (!player.initialize()) {
             Log.w(TAG, "AudioTrack init failed; ElevenLabs disabled")
             return false
@@ -133,6 +141,30 @@ class ElevenLabsTtsEngine(
     override fun setOnDone(callback: () -> Unit) {
         onDoneCallback = callback
     }
+
+    /**
+     * Update the ElevenLabs API key. Takes effect at the next HTTP
+     * request — `processJob` reads `apiKey` at request-construction
+     * time. The settings dialog calls this when the user enters or
+     * changes a key. Returns the post-update [isAvailable] state so
+     * the routing layer can flip [elevenLabsAvailable] in one call.
+     *
+     * If the key was blank and is now non-blank, the caller (the
+     * router, via [io.github.chasedreaminfinity.voiceagent.voice.RoutingTtsEngine.reload])
+     * is responsible for invoking [initialize] to set up the player +
+     * worker. We don't auto-init here because [initialize] is suspend
+     * and this setter fires on Main.
+     */
+    fun setApiKey(newApiKey: String): Boolean {
+        if (newApiKey == apiKey) return ready
+        // Don't log the key. Log only the transition shape.
+        Log.i(TAG, "api key change: blank=${apiKey.isBlank()} → blank=${newApiKey.isBlank()}")
+        apiKey = newApiKey
+        return apiKey.isNotBlank() && ready
+    }
+
+    /** True iff the engine is configured with a key and finished init. */
+    fun isAvailable(): Boolean = apiKey.isNotBlank() && ready
 
     /**
      * Update the voice ID used for subsequent HTTP requests. Takes

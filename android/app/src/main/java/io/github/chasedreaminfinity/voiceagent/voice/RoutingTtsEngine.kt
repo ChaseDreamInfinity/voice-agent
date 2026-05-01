@@ -5,8 +5,12 @@ import android.util.Log
 import io.github.chasedreaminfinity.voiceagent.BuildConfig
 import io.github.chasedreaminfinity.voiceagent.ui.chat.ChatViewModel
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * Picks among three TTS backends per turn:
@@ -55,6 +59,11 @@ class RoutingTtsEngine(
     @Volatile private var elevenLabsEnabled: Boolean = elevenLabsEnabled
     @Volatile private var stickyFallbackThisTurn: Boolean = false
     @Volatile private var lastLanguageTag: String? = null
+
+    // Used by [reload] when an API-key change requires a (suspend)
+    // ElevenLabs init pass. Survives the lifetime of the router (which
+    // is itself an app-scoped singleton via VoiceAgentApp.tts).
+    private val lateInitScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     /**
      * Initialize every configured child in parallel. Returns true if at
@@ -149,10 +158,13 @@ class RoutingTtsEngine(
     }
 
     /**
-     * Re-read user prefs (backend choice + voice ID) and apply them on
-     * the next turn. Called by the settings dialog when the user
-     * toggles backend or switches voice. Lazy — takes effect at the
-     * next [setLanguageTag] call. Safe to call from the Main thread.
+     * Re-read user prefs (backend choice, voice, model, API key) and
+     * apply them. Called by the settings dialog when any of those
+     * change. Lazy: backend / voice / model swaps take effect at the
+     * next [setLanguageTag] call. An API key change that flips the
+     * engine from blank → set requires a fresh [initialize] (which is
+     * suspend), so this method launches that on a coroutine if needed
+     * and updates [elevenLabsAvailable] when init completes.
      */
     fun reload(context: Context) {
         val prefs = context.getSharedPreferences(ChatViewModel.PREFS, Context.MODE_PRIVATE)
@@ -166,17 +178,37 @@ class RoutingTtsEngine(
             ChatViewModel.PREF_ELEVENLABS_MODEL,
             ElevenLabsModels.DEFAULT_MODEL_ID,
         ) ?: ElevenLabsModels.DEFAULT_MODEL_ID
+        val prefApiKey = prefs.getString(ChatViewModel.PREF_ELEVENLABS_API_KEY, "") ?: ""
+        val apiKey = if (prefApiKey.isNotBlank()) prefApiKey else BuildConfig.ELEVENLABS_API_KEY
 
-        val newEnabled = backend == BACKEND_ELEVENLABS &&
-            elevenLabsTts != null &&
-            elevenLabsAvailable
+        val concrete = elevenLabsTts as? ElevenLabsTtsEngine
+        concrete?.setVoiceId(voiceId)
+        concrete?.setModelId(modelId)
+
+        if (concrete != null) {
+            val wasAvailable = concrete.isAvailable()
+            concrete.setApiKey(apiKey)
+            // Blank → non-blank requires a (suspend) init pass. Run it
+            // on the same scope used by VoiceAgentApp's eager preload —
+            // we don't have access to that scope here, so use IO via a
+            // local supervised coroutine. The engine's @Volatile flags
+            // make availability changes visible to subsequent picks.
+            if (!wasAvailable && apiKey.isNotBlank()) {
+                lateInitScope.launch {
+                    val ok = concrete.initialize()
+                    elevenLabsAvailable = ok
+                    Log.i(TAG, "reload: elevenLabs late-init ok=$ok")
+                }
+            } else {
+                elevenLabsAvailable = concrete.isAvailable()
+            }
+        }
+
+        val newEnabled = backend == BACKEND_ELEVENLABS && elevenLabsTts != null
         if (newEnabled != elevenLabsEnabled) {
             Log.i(TAG, "reload: elevenLabsEnabled $elevenLabsEnabled → $newEnabled")
             elevenLabsEnabled = newEnabled
         }
-        val concrete = elevenLabsTts as? ElevenLabsTtsEngine
-        concrete?.setVoiceId(voiceId)
-        concrete?.setModelId(modelId)
     }
 
     companion object {
@@ -220,29 +252,36 @@ class RoutingTtsEngine(
                 ChatViewModel.PREF_ELEVENLABS_MODEL,
                 ElevenLabsModels.DEFAULT_MODEL_ID,
             ) ?: ElevenLabsModels.DEFAULT_MODEL_ID
+            // API key precedence: in-app pref > BuildConfig (developer
+            // local.properties path). Empty pref falls through to
+            // BuildConfig so existing local.properties workflows keep
+            // working without migration. The engine handles a fully-
+            // blank key by sitting dormant; setApiKey() can flip it
+            // live when the user enters one in the dialog.
+            val prefApiKey = prefs.getString(ChatViewModel.PREF_ELEVENLABS_API_KEY, "") ?: ""
+            val apiKey = if (prefApiKey.isNotBlank()) prefApiKey else BuildConfig.ELEVENLABS_API_KEY
 
             val sys = SystemTtsEngine(context)
             val kok = KokoroTtsEngine(context)
-            val apiKey = BuildConfig.ELEVENLABS_API_KEY
-            val elevenLabsRequested = backend == BACKEND_ELEVENLABS && apiKey.isNotBlank()
 
-            // The shell's onElevenLabsFallback is internal so the child's
-            // failure callback can flip routing back to system TTS.
+            // Always construct the ElevenLabs engine, even with a blank
+            // key. That way the user can paste a key into the in-app
+            // dialog at any time and reload() can flip availability
+            // without rebuilding the singleton. The engine's
+            // initialize() is a no-op while the key is blank.
             lateinit var router: RoutingTtsEngine
-            val eleven: ElevenLabsTtsEngine? = if (apiKey.isNotBlank()) {
-                ElevenLabsTtsEngine(
-                    apiKey = apiKey,
-                    voiceId = voiceId,
-                    modelId = modelId,
-                    onFallbackNeeded = { router.onElevenLabsFallback() },
-                )
-            } else null
+            val eleven = ElevenLabsTtsEngine(
+                apiKey = apiKey,
+                voiceId = voiceId,
+                modelId = modelId,
+                onFallbackNeeded = { router.onElevenLabsFallback() },
+            )
             router = RoutingTtsEngine(
                 systemTts = sys,
                 kokoroTts = kok,
                 elevenLabsTts = eleven,
                 kokoroEnabled = KOKORO_ENABLED,
-                elevenLabsEnabled = elevenLabsRequested,
+                elevenLabsEnabled = backend == BACKEND_ELEVENLABS,
             )
             return router
         }

@@ -78,6 +78,11 @@ class ChatViewModel(
         const val PREF_TTS_BACKEND = "tts_backend"
         const val PREF_ELEVENLABS_VOICE_ID = "elevenlabs_voice_id"
         const val PREF_ELEVENLABS_MODEL = "elevenlabs_model"
+        // User-entered API key. Plain SharedPreferences (sandboxed per
+        // app UID; allowBackup=false in the manifest blocks Google
+        // Auto-Backup exfil). Takes precedence over BuildConfig at
+        // runtime — see RoutingTtsEngine.fromContext + reload.
+        const val PREF_ELEVENLABS_API_KEY = "elevenlabs_api_key"
 
         // Shown in the user-side bubble while AgentEngine.run(audio) pass-1
         // (transcribe) is in flight. Replaced by the onTranscript callback as
@@ -265,19 +270,26 @@ class ChatViewModel(
     }
 
     /**
-     * Persist the user's TTS backend choice, voice ID, and ElevenLabs
-     * model, then ask the routing engine to reload. Lazy: the change
-     * takes effect at the next turn's first-sentence LID call (no
-     * current turn is interrupted). Called from the TTS settings
-     * dialog's Apply button.
+     * Persist the user's TTS backend choice, voice ID, ElevenLabs
+     * model, and ElevenLabs API key, then ask the routing engine to
+     * reload. Lazy: backend / voice / model swaps take effect at the
+     * next turn's first-sentence LID call. An API key transition
+     * blank → set kicks off a background init via the router. Called
+     * from the TTS settings dialog's Apply button.
      */
-    fun applyTtsSettings(backend: String, voiceId: String, modelId: String) {
+    fun applyTtsSettings(
+        backend: String,
+        voiceId: String,
+        modelId: String,
+        apiKey: String,
+    ) {
         val app = getApplication<VoiceAgentApp>()
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(PREF_TTS_BACKEND, backend)
             .putString(PREF_ELEVENLABS_VOICE_ID, voiceId)
             .putString(PREF_ELEVENLABS_MODEL, modelId)
+            .putString(PREF_ELEVENLABS_API_KEY, apiKey)
             .apply()
         app.tts.reload(app)
     }
@@ -301,8 +313,20 @@ class ChatViewModel(
             .getString(PREF_ELEVENLABS_MODEL, ElevenLabsModels.DEFAULT_MODEL_ID)
             ?: ElevenLabsModels.DEFAULT_MODEL_ID
 
-    fun isElevenLabsConfigured(): Boolean =
-        BuildConfig.ELEVENLABS_API_KEY.isNotBlank()
+    /**
+     * Snapshot of the user's currently-effective ElevenLabs API key.
+     * Pref (entered in the dialog) takes precedence; falls back to
+     * BuildConfig (developer's local.properties path) so existing
+     * setups continue to work without forcing a re-entry.
+     */
+    fun currentApiKey(): String {
+        val pref = getApplication<Application>()
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(PREF_ELEVENLABS_API_KEY, "") ?: ""
+        return if (pref.isNotBlank()) pref else BuildConfig.ELEVENLABS_API_KEY
+    }
+
+    fun isElevenLabsConfigured(): Boolean = currentApiKey().isNotBlank()
 
     fun clearMessages() {
         val sessionId = memory.currentSession()
