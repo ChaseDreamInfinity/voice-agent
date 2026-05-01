@@ -310,6 +310,29 @@ class SmartTurnClassifier(
         melFilters = null
     }
 
+    /**
+     * Re-attempt initialization after a missing-file failure. Used by
+     * [io.github.chasedreaminfinity.voiceagent.ui.chat.ChatViewModel.downloadSmartTurn]
+     * — without this, the loadAttempted guard in [initialize] would
+     * keep the engine permanently disabled within a process even after
+     * the user downloads the model file in-app. Returns the same
+     * `Boolean` as [initialize].
+     *
+     * Mutex held only during the state reset; [initialize] reacquires
+     * it (Kotlin's `Mutex` isn't re-entrant). Concurrent
+     * `classifyTurnCompletion` calls during reset see `isReady()` as
+     * false momentarily, then true once init finishes.
+     */
+    suspend fun reload(): Boolean {
+        mutex.withLock {
+            try { session?.close() } catch (_: Exception) {}
+            session = null
+            melFilters = null
+            loadAttempted = false
+        }
+        return initialize()
+    }
+
     companion object {
         private const val TAG = "SmartTurnClassifier"
 

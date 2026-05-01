@@ -132,6 +132,18 @@ class MemoryStore internal constructor(
      * unembedded rows under the lock, encode them lock-free, then
      * write back under a fresh lock.
      */
+    /**
+     * Re-attempt encoder load after a missing-files failure. Used by
+     * `ChatViewModel.downloadEncoder` so the user doesn't need to
+     * restart the app after the in-app download completes. No-op when
+     * the encoder isn't an [OnnxEncoder] (e.g. JVM tests). Returns the
+     * post-reload availability — true means encoder is now loaded.
+     */
+    suspend fun reloadEncoder(): Boolean {
+        val onnx = encoder as? OnnxEncoder ?: return false
+        return onnx.reload()
+    }
+
     suspend fun ensureEmbeddingsBackfilled() {
         val enc = encoder ?: return
 

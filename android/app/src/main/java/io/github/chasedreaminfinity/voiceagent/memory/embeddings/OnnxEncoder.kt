@@ -17,9 +17,11 @@ import kotlinx.coroutines.withContext
 /**
  * ONNX-backed sentence encoder. Pairs `model.onnx` (an ONNX export of a
  * sentence-transformers model) with `tokenizer.json` (HuggingFace fast
- * tokenizer config) — both pushed to `<context.filesDir>/embeddings/`
- * via `adb push` before first use, mirroring how Gemma is delivered.
- * No bundled APK assets, so APK size stays small.
+ * tokenizer config) — both delivered to
+ * `<context.getExternalFilesDir(null)>/embeddings/`, either by the
+ * in-app downloader (CloudDownload icon → "Sentence encoder") or by
+ * `adb push` for power users, mirroring how Gemma is delivered. No
+ * bundled APK assets, so APK size stays small.
  *
  * Tested model: `paraphrase-multilingual-MiniLM-L12-v2` (~118 MB ONNX,
  * 384-dim, 50+ languages — matches the app's CJK/EN voice-mode reach).
@@ -165,6 +167,28 @@ class OnnxEncoder(
         try { tokenizer?.close() } catch (_: Exception) {}
         session = null
         tokenizer = null
+    }
+
+    /**
+     * Re-attempt initialization after a missing-file failure. Used by
+     * [io.github.chasedreaminfinity.voiceagent.ui.chat.ChatViewModel.downloadEncoder]
+     * — without this, the [loadAttempted] guard in [ensureLoaded]
+     * would keep the encoder permanently disabled within a process
+     * even after the user downloads the files in-app. Returns the
+     * same `Boolean` as [ensureLoaded].
+     *
+     * The two mutex acquires are sequential (not nested) because
+     * Kotlin's [Mutex] isn't re-entrant.
+     */
+    suspend fun reload(): Boolean {
+        mutex.withLock {
+            try { session?.close() } catch (_: Exception) {}
+            try { tokenizer?.close() } catch (_: Exception) {}
+            session = null
+            tokenizer = null
+            loadAttempted = false
+        }
+        return ensureLoaded()
     }
 
     companion object {

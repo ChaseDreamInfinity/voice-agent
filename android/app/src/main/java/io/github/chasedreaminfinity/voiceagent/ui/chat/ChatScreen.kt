@@ -65,14 +65,15 @@ fun ChatScreen(modifier: Modifier = Modifier) {
     }
 
     // Suppress the system screen-off timeout while voice-conversation mode is
-    // active. Without this the screen sleeps mid-conversation (the user isn't
-    // touching it, by design) and Android's power-saving cuts the mic.
-    // View.setKeepScreenOn flips the window's FLAG_KEEP_SCREEN_ON; effect is
-    // scoped to this composable + cleared on dispose so text-only sessions
-    // keep their normal timeout behavior.
+    // active OR a model download is in progress. Without this the screen
+    // sleeps and Android's power-saving cuts the mic / suspends the network
+    // stack. View.setKeepScreenOn flips the window's FLAG_KEEP_SCREEN_ON;
+    // effect is scoped to this composable + cleared on dispose so text-only
+    // sessions keep their normal timeout behavior.
     val view = LocalView.current
-    DisposableEffect(state.voiceModeActive) {
-        view.keepScreenOn = state.voiceModeActive
+    val keepOn = state.voiceModeActive || state.activeDownload != null
+    DisposableEffect(keepOn) {
+        view.keepScreenOn = keepOn
         onDispose { view.keepScreenOn = false }
     }
 
@@ -459,7 +460,7 @@ private fun DownloadProgressPanel(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "Keep this screen on; download pauses if the app is closed and resumes on retry.",
+            "Download continues if you switch apps. If the process is killed, retry to resume from where it left off.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.outline,
         )

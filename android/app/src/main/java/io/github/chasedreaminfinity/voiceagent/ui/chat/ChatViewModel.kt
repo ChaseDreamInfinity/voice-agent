@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -260,8 +261,14 @@ class ChatViewModel(
             }
             return
         }
-        downloadJob?.cancel()
+        val previous = downloadJob
         downloadJob = viewModelScope.launch {
+            // cancelAndJoin so the previous job's `finally` block fully
+            // releases (closes its connection, flushes the part file)
+            // before we open a new one. Plain `cancel()` returns
+            // immediately and would let two coroutines write to the
+            // same .part file briefly under rapid double-tap.
+            previous?.cancelAndJoin()
             val app = getApplication<Application>()
             val dest = java.io.File(app.getExternalFilesDir(null), profile.fileName)
             _state.update {
@@ -306,14 +313,20 @@ class ChatViewModel(
      * voice-mode entry without an app restart.
      */
     fun downloadSmartTurn() {
-        downloadJob?.cancel()
+        val previous = downloadJob
         downloadJob = viewModelScope.launch {
+            previous?.cancelAndJoin()
             val app = getApplication<Application>()
             val dir = java.io.File(
                 app.getExternalFilesDir(null),
                 SmartTurnClassifier.DIR_NAME,
             ).also { it.mkdirs() }
             val dest = java.io.File(dir, SmartTurnClassifier.MODEL_FILE)
+            // Re-download means the user wants fresh bytes even if the
+            // file is already there. The default behavior of
+            // [Downloader.download] is to no-op on already-present
+            // files; force flag overrides that.
+            val force = dest.exists() && dest.length() > 0
             _state.update {
                 it.copy(activeDownload = ActiveDownload(
                     label = "Smart-turn classifier",
@@ -322,8 +335,9 @@ class ChatViewModel(
                 ))
             }
             val result = Downloader.download(
-                SmartTurnClassifier.DOWNLOAD_URL,
-                dest,
+                url = SmartTurnClassifier.DOWNLOAD_URL,
+                dest = dest,
+                forceRedownload = force,
             ) { read, total ->
                 _state.update { ui ->
                     ui.copy(activeDownload = ui.activeDownload?.copy(
@@ -331,6 +345,13 @@ class ChatViewModel(
                         totalBytes = total ?: ui.activeDownload.totalBytes,
                     ))
                 }
+            }
+            if (result is Downloader.Result.Success) {
+                // Same-process pickup: reset the loadAttempted guard so
+                // the engine reads the fresh file on the next voice-mode
+                // entry. Without this, the user would have to kill the
+                // app to benefit from the download.
+                getApplication<VoiceAgentApp>().smartTurn.reload()
             }
             handleSecondaryDownloadResult(result)
         }
@@ -343,13 +364,19 @@ class ChatViewModel(
      * first so a partial-success leaves the smaller file in place.
      */
     fun downloadEncoder() {
-        downloadJob?.cancel()
+        val previous = downloadJob
         downloadJob = viewModelScope.launch {
+            previous?.cancelAndJoin()
             val app = getApplication<Application>()
             val dir = java.io.File(
                 app.getExternalFilesDir(null),
                 "embeddings",
             ).also { it.mkdirs() }
+            val tokenizerFile = java.io.File(dir, "tokenizer.json")
+            val modelFile = java.io.File(dir, "model.onnx")
+            // Force flag for re-download (same logic as smart-turn).
+            val forceTok = tokenizerFile.exists() && tokenizerFile.length() > 0
+            val forceMdl = modelFile.exists() && modelFile.length() > 0
             _state.update {
                 it.copy(activeDownload = ActiveDownload(
                     label = "Sentence encoder",
@@ -359,8 +386,9 @@ class ChatViewModel(
             }
             // tokenizer.json (17 MB) first — small and fast.
             var result = Downloader.download(
-                ENCODER_TOKENIZER_URL,
-                java.io.File(dir, "tokenizer.json"),
+                url = ENCODER_TOKENIZER_URL,
+                dest = tokenizerFile,
+                forceRedownload = forceTok,
             ) { read, _ ->
                 _state.update { ui ->
                     ui.copy(activeDownload = ui.activeDownload?.copy(bytesRead = read))
@@ -372,14 +400,23 @@ class ChatViewModel(
             }
             // model.onnx (470 MB) second.
             result = Downloader.download(
-                ENCODER_MODEL_URL,
-                java.io.File(dir, "model.onnx"),
+                url = ENCODER_MODEL_URL,
+                dest = modelFile,
+                forceRedownload = forceMdl,
             ) { read, _ ->
                 _state.update { ui ->
                     ui.copy(activeDownload = ui.activeDownload?.copy(
                         bytesRead = ENCODER_TOKENIZER_BYTES + read,
                     ))
                 }
+            }
+            if (result is Downloader.Result.Success) {
+                // Same-process pickup: reset the encoder's loadAttempted
+                // guard so semantic retrieval starts working without an
+                // app restart. Best-effort backfill of any embedding-
+                // less rows happens on the same coroutine afterwards.
+                memory.reloadEncoder()
+                memory.ensureEmbeddingsBackfilled()
             }
             handleSecondaryDownloadResult(result)
         }

@@ -10,7 +10,8 @@ On-device voice assistant for Android. Push-to-talk text mode uses Android `Spee
 - **Push-to-talk text mode**: tap-to-talk via Android `SpeechRecognizer`; silent text reply.
 - **Optional vision channel**: in voice-conversation mode, toggle the camera on and ask spoken questions about the lens view ("what is this?"); a single CameraX frame is threaded into the LLM alongside the transcript.
 - **Multilingual TTS**: language detected from each reply via on-device ML Kit; voice routed to ElevenLabs (default), Kokoro (English-only, on-device, currently feature-flagged off), or Android `TextToSpeech` (fallback floor).
-- **In-app TTS settings**: Tune-icon button in the top app bar opens a dialog to switch backend (ElevenLabs / system), ElevenLabs voice (4 multilingual presets), and ElevenLabs model (`eleven_v3` default for expressiveness, or `eleven_turbo_v2_5` for low-latency).
+- **In-app TTS settings**: Tune-icon button in the top app bar opens a dialog to enter an ElevenLabs API key, switch backend (ElevenLabs / system), pick an ElevenLabs voice (4 multilingual presets), and pick an ElevenLabs model (`eleven_v3` default for expressiveness, or `eleven_turbo_v2_5` for low-latency).
+- **In-app model downloader**: a CloudDownload icon in the top bar opens an optional-features dialog with one-tap downloads for the smart-turn classifier (~8.7 MB) and the sentence encoder (~487 MB); a "Download Gemma 4 E4B" CTA appears on first launch when the model file is missing.
 - **Agentic tool-calling**: the model can call built-in tools (`getCurrentTime`, `calculate`, `navigateTo`) and memory tools (`rememberFact`, `forgetFact`, `noteThis`, `recallFact`) mid-turn.
 - **Tiered persistent memory**: facts (durable, key-indexed), episodes (per-session summaries), and working notes (in-process). Optional on-device sentence encoder enables semantic top-k retrieval; falls back to recency without it.
 - **Model picker**: switch between Gemma 4 E4B and E2B at runtime from the chat header; choice persists across launches.
@@ -38,7 +39,7 @@ voice-agent/
 
 ## Setup
 
-The app needs two things to run end-to-end: an installed APK and a Gemma model file pushed to the device's app sandbox. ElevenLabs cloud TTS, the smart-turn classifier, the sentence encoder, and the on-device Kokoro voice are all optional — fail-open with explicit graceful degradation when not present.
+The app needs two things to run end-to-end: an installed APK and a Gemma model file on the device. The model can be downloaded directly in the app (recommended) or pushed via `adb` (power-user path). ElevenLabs cloud TTS, the smart-turn classifier, the sentence encoder, and the on-device Kokoro voice are all optional — fail-open with explicit graceful degradation when not present.
 
 ### Build the APK
 
@@ -51,34 +52,38 @@ cd android
 
 The first build pulls down the Gradle wrapper and dependencies (~5 min on a cold cache). Subsequent incremental builds finish in seconds. See `CLAUDE.md` for full Gradle command syntax and a note on the JBR path override if your Android Studio isn't at `/Applications/Android Studio.app`.
 
-### Push the LLM model to the device (required)
+### Get the LLM model onto the device (required)
 
-Download `gemma-4-E4B-it.litertlm` from Hugging Face (search `litert-community/gemma-4-E4B-it-litert-lm`), then:
+**Recommended:** on first launch the app shows a "Download Gemma 4 E4B (3.4 GB)" prompt with a progress bar — tap Download and wait. A cellular-network warning appears if the active connection is metered.
+
+**Alternative (power users):** download `gemma-4-E4B-it.litertlm` from Hugging Face (`litert-community/gemma-4-E4B-it-litert-lm`) and push it:
 
 ```bash
 adb push gemma-4-E4B-it.litertlm \
   /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/
 ```
 
-The app auto-loads the model from that path on launch. E2B is also supported; push it to the same directory and switch via the in-app model picker.
+The app auto-loads the model on launch. E2B (~2.4 GB) is also supported; use the same directory and switch via the in-app model picker.
 
 ### Add an ElevenLabs API key (optional, enables cloud TTS)
 
 Without a key, every TTS turn falls back to Android's built-in `TextToSpeech` and the app remains fully functional. To enable the higher-quality cloud path:
 
-1. Create an account at [elevenlabs.io](https://elevenlabs.io) and copy an API key.
-2. Add a single line to `android/local.properties` (gitignored):
-   ```
-   ELEVENLABS_API_KEY=sk_...
-   ```
-3. Rebuild and reinstall. The key is read at build time via `BuildConfig` and never leaves the device except as the `xi-api-key` HTTP header on requests to `api.elevenlabs.io`.
+**Recommended (no rebuild):** tap the Tune icon → paste your key into the API key field → tap Apply. The key is stored in app-private `SharedPreferences` (`allowBackup=false`) and takes effect on the next TTS turn.
 
-Switch backend / voice / model in-app via the Tune-icon button in the top bar — no rebuild needed once the key is wired.
+**Developer path:** add a single line to `android/local.properties` (gitignored) and rebuild:
+```
+ELEVENLABS_API_KEY=sk_...
+```
+The build emits the key as `BuildConfig.ELEVENLABS_API_KEY`. If the in-app pref is also set, it takes precedence. The key never leaves the device except as the `xi-api-key` HTTP header on requests to `api.elevenlabs.io`.
 
-### Push the smart-turn classifier (optional, semantic backchannel filtering)
+### Install the smart-turn classifier (optional, semantic backchannel filtering)
 
-Without this file, mid-TTS barge-in still works via a 2-second sustained-voicing fast-path, but short utterances during the assistant's reply are dropped as backchannels regardless of intent. Push the smart-turn-v3 ONNX model to enable real-time turn-completion classification:
+Without this file, mid-TTS barge-in still works via a 2-second sustained-voicing fast-path, but short utterances during the assistant's reply are dropped as backchannels regardless of intent.
 
+**Recommended:** tap the CloudDownload icon in the top bar → Download next to "Smart-turn classifier (~8.7 MB)".
+
+**Alternative:**
 ```bash
 # ~8.7 MB int8 ONNX from pipecat-ai/smart-turn-v3 on Hugging Face
 adb push smart-turn-v3.1-cpu.onnx \
@@ -87,24 +92,23 @@ adb push smart-turn-v3.1-cpu.onnx \
 
 The Whisper mel filterbank (63 KB) needed for preprocessing ships in the APK under `assets/smart_turn/`; only the model file needs to be pushed.
 
-### Push the sentence encoder (optional, enables semantic memory retrieval)
+### Install the sentence encoder (optional, enables semantic memory retrieval)
 
 Memory retrieval falls back to recency-only when the encoder isn't present. To enable semantic top-k retrieval over `rememberFact` entries:
 
-```bash
-# 1. Export the model to ONNX (one-time, on your laptop). Requires `pip install optimum[exporters] sentence-transformers`.
-optimum-cli export onnx \
-  --model sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 \
-  encoder_export/
+**Recommended:** tap the CloudDownload icon → Download next to "Sentence encoder (~487 MB)". The downloader fetches `model.onnx` (~470 MB) and `tokenizer.json` (~17 MB) from `Xenova/paraphrase-multilingual-MiniLM-L12-v2` on Hugging Face (a pre-exported ONNX of `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`).
 
-# 2. Push the two files the runtime needs.
-adb push encoder_export/model.onnx \
+**Alternative:**
+```bash
+# Push the two files from any compatible ONNX export of
+# sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2.
+adb push model.onnx \
   /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/embeddings/model.onnx
-adb push encoder_export/tokenizer.json \
+adb push tokenizer.json \
   /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/embeddings/tokenizer.json
 ```
 
-The encoder loads lazily on first use; restart the app after pushing. New `rememberFact` writes get embedded automatically; existing facts (including the JSON-migrated ones) are backfilled in the background once the encoder is loaded.
+The encoder loads lazily on first use. New `rememberFact` writes get embedded automatically; existing facts are backfilled in the background once the encoder is loaded.
 
 ### Push the Kokoro English voice (optional, currently feature-flagged off)
 
@@ -131,7 +135,7 @@ Light text normalization runs only on the Kokoro path (currencies, percentages, 
 
 ## Using the app
 
-**First launch.** The app requests microphone and camera permissions up front. Either denial degrades the corresponding feature gracefully (the camera-toggle button hides; the voice modes show an error toast). Push the LLM model file before launching, or the chat header will show a "Model file not found" error until the file is in place.
+**First launch.** The app requests microphone and camera permissions up front. Either denial degrades the corresponding feature gracefully (the camera-toggle button hides; the voice modes show an error toast). If the LLM model file isn't on the device yet, an `EmptyState` screen appears with a "Download Gemma 4 E4B (3.4 GB)" button — tap it to fetch the model in-app, or push it via `adb` (see Setup above).
 
 **Push-to-talk text mode** is the default. Tap the mic icon next to the text input, speak, then watch the response render as text. The reply is silent.
 
@@ -142,11 +146,14 @@ Light text normalization runs only on the Kokoro path (currencies, percentages, 
 **Switch models.** Tap the model name in the chat header to pick between Gemma 4 E4B and E2B. The chat clears (cross-model context isn't safe to carry); the choice persists across launches.
 
 **TTS settings.** Tap the Tune icon in the top bar to:
+- Enter or update your ElevenLabs API key (stored in app-private storage; no rebuild needed).
 - Switch between ElevenLabs (with auto-fallback to system TTS) and system-only.
 - Pick an ElevenLabs voice from four multilingual presets.
 - Pick the ElevenLabs model (`eleven_v3` for expressiveness, ~690 ms TTFB; or `eleven_turbo_v2_5` for low-latency, ~350 ms TTFB).
 
-The backend choice is session-scoped (resets to ElevenLabs on every app launch); voice and model both persist.
+The backend choice is session-scoped (resets to ElevenLabs on every app launch); API key, voice, and model all persist.
+
+**Optional features.** Tap the CloudDownload icon in the top bar to open the optional-features dialog. From there you can download the smart-turn classifier (~8.7 MB) for semantic backchannel filtering and the sentence encoder (~487 MB) for semantic memory retrieval — both install without leaving the app or restarting.
 
 **Tool calls happen mid-conversation.** Asking "what time is it" triggers `getCurrentTime`; "calculate 17% of 240" triggers `calculate`; "navigate to nearest coffee shop" opens turn-by-turn directions in Maps; saying "remember my favorite food is Thai curry" triggers `rememberFact`. The next session sees the fact via the memory context block. Tapping the `+` icon in the header clears the chat and summarizes the session into an episode for future recall.
 
@@ -157,7 +164,7 @@ cd android
 ~/.gradle/wrapper/dists/gradle-8.13-bin/*/gradle-8.13/bin/gradle testDebugUnitTest
 ```
 
-211 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), TTS sentence-splitting including clause-level chunking (SentenceExtractorTest), English text normalization for Kokoro (numbers, currencies, ordinals, time, year, abbreviations, URLs — EnglishTextNormalizerTest + EnglishNormalizerRealisticTest), Kokoro phoneme tokenizer, OOV G2P (KokoroPhonemizerOovTest), TTS routing layer (three-backend: ElevenLabs / Kokoro / System, per-turn sticky fallback, setOnDone forwarding — RoutingTtsEngineTest), ElevenLabs engine (blank-key fail-open, JSON body shape including default `eleven_v3` model id, idempotent setVoiceId / setModelId, carry-byte streaming for odd-byte chunked reads — ElevenLabsTtsEngineTest), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization, embedding index + semantic retrieval, JSON→Room migration. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
+216 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), HTTP Range-resume downloader (DownloaderTest: Content-Range parsing, RFC 7233 `*` total, malformed inputs), TTS sentence-splitting including clause-level chunking (SentenceExtractorTest), English text normalization for Kokoro (numbers, currencies, ordinals, time, year, abbreviations, URLs — EnglishTextNormalizerTest + EnglishNormalizerRealisticTest), Kokoro phoneme tokenizer, OOV G2P (KokoroPhonemizerOovTest), TTS routing layer (three-backend: ElevenLabs / Kokoro / System, per-turn sticky fallback, setOnDone forwarding — RoutingTtsEngineTest), ElevenLabs engine (blank-key fail-open, JSON body shape including default `eleven_v3` model id, idempotent setVoiceId / setModelId / setApiKey, carry-byte streaming for odd-byte chunked reads — ElevenLabsTtsEngineTest), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization, embedding index + semantic retrieval, JSON→Room migration. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
 
 ## Architecture
 

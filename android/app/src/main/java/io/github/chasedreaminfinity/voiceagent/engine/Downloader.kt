@@ -30,6 +30,15 @@ import kotlin.coroutines.coroutineContext
  *
  * Layered into `engine/` because it's used by both LLM and non-LLM
  * model downloads. No Android UI dependency.
+ *
+ * **Range across cross-host redirects:** Hugging Face URLs return a
+ * 302 to a presigned S3 URL on a different host. Empirically verified
+ * (2026-05-01, Java 17 + Android API 36) that `instanceFollowRedirects
+ * = true` does forward the `Range` header through the redirect — both
+ * Java's `HttpURLConnection` and Android's OkHttp-backed
+ * implementation re-send the header, and the S3 endpoint responds 206
+ * with the expected `Content-Range`. Resume therefore works against
+ * Hugging Face URLs without manual redirect handling.
  */
 object Downloader {
 
@@ -45,15 +54,26 @@ object Downloader {
      * [Result.Success] on completion, [Result.Cancelled] on
      * coroutine cancellation, [Result.Failure] on any exception or
      * non-2xx status.
+     *
+     * When [forceRedownload] is true, any pre-existing destination or
+     * partial file is deleted before the request — used by the
+     * "Re-download" path in the optional-features dialog so a tap
+     * actually fetches fresh bytes rather than no-op'ing on the
+     * already-installed file.
      */
     suspend fun download(
         url: String,
         dest: File,
+        forceRedownload: Boolean = false,
         onProgress: (Long, Long?) -> Unit,
     ): Result = withContext(Dispatchers.IO) {
         val partFile = File(dest.parentFile, "${dest.name}.part")
         var connection: HttpURLConnection? = null
         try {
+            if (forceRedownload) {
+                if (dest.exists()) dest.delete()
+                if (partFile.exists()) partFile.delete()
+            }
             // Already-complete file? Nothing to do.
             if (dest.exists() && dest.length() > 0) {
                 return@withContext Result.Success
