@@ -22,7 +22,7 @@ LLM inference uses LiteRT-LM's GPU/OpenCL backend. That means **Qualcomm Snapdra
 
 The APK is **arm64-v8a only**. Non-arm64 devices cannot install it.
 
-The model itself is **not** bundled in the APK. You push it to the device once before first launch (see below). Default model is Gemma 4 E4B (~3.4 GB on disk); the smaller E2B variant (~2.4 GB) is also supported and selectable from the in-app picker.
+The model itself is **not** bundled in the APK. The app downloads it on first launch (or you can `adb push` it — see Setup). Default model is Gemma 4 E4B (~3.4 GB on disk); the smaller E2B variant (~2.4 GB) is also supported and selectable from the in-app picker.
 
 ## Repo layout
 
@@ -100,8 +100,9 @@ Memory retrieval falls back to recency-only when the encoder isn't present. To e
 
 **Alternative:**
 ```bash
-# Push the two files from any compatible ONNX export of
-# sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2.
+# Same files as the in-app downloader (Xenova/paraphrase-multilingual-MiniLM-L12-v2 ONNX).
+# The runtime was validated against this specific export; other ONNX exports of the
+# same upstream model may differ in op-set or output names and aren't guaranteed to work.
 adb push model.onnx \
   /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/embeddings/model.onnx
 adb push tokenizer.json \
@@ -135,7 +136,7 @@ Light text normalization runs only on the Kokoro path (currencies, percentages, 
 
 ## Using the app
 
-**First launch.** The app requests microphone and camera permissions up front. Either denial degrades the corresponding feature gracefully (the camera-toggle button hides; the voice modes show an error toast). If the LLM model file isn't on the device yet, an `EmptyState` screen appears with a "Download Gemma 4 E4B (3.4 GB)" button — tap it to fetch the model in-app, or push it via `adb` (see Setup above).
+**First launch.** The app requests microphone and camera permissions up front. Either denial degrades the corresponding feature gracefully (the camera-toggle button hides; the voice modes show an error toast). If the LLM model file isn't on the device yet, the chat home screen shows a "Download Gemma 4 E4B (3.4 GB)" button — tap it to fetch the model in-app, or push it via `adb` (see Setup above).
 
 **Push-to-talk text mode** is the default. Tap the mic icon next to the text input, speak, then watch the response render as text. The reply is silent.
 
@@ -186,9 +187,10 @@ Runtime dependencies pulled via Gradle (LiteRT-LM, ONNX Runtime, android-vad,
 Compose, Room, CameraX, kotlinx, DJL tokenizers, ML Kit Language ID,
 JTransforms) are listed with their respective licenses in [`NOTICE`](NOTICE).
 The model weights (Gemma 4, smart-turn, Kokoro, sentence encoder) are
-**not** bundled in this repo or in the APK — they're downloaded and pushed
-to the device by the developer; see [`NOTICE`](NOTICE) for upstream
-attribution and licenses.
+**not** bundled in this repo or in the APK — the app's in-app
+downloader fetches Gemma, smart-turn, and the sentence encoder on
+demand; Kokoro is currently `adb push`-only. See [`NOTICE`](NOTICE)
+for upstream attribution and licenses.
 
 ## License
 
