@@ -66,7 +66,7 @@ voice-agent/
 
 ### 4. Privacy / OSS-readiness
 
-- No personal markers in tracked content. Grep for: `username`, `example`, `TKT-`, `/Users/username`.
+- No personal markers in tracked content. Grep for the developer's local username, employer-affiliated domains, internal ticket prefixes, and any `/Users/<name>` or `/home/<name>` home-directory paths leaking into source files or comments.
 - No real secrets / keys / tokens in source or config. Filter false positives — the codebase legitimately uses the word "token" for LLM stream tokens.
 - Git author = no-reply email: `git log --format='%ae'` should show `*@users.noreply.github.com` only.
 - Test reports anonymize hostname — verify the post-process block in `android/app/build.gradle.kts` is intact and `hostname="anonymous"` appears in `app/build/test-results/testDebugUnitTest/*.xml` after a test run.
