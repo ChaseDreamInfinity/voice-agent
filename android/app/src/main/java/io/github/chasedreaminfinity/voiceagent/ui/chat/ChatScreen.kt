@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.Mic
@@ -126,6 +127,29 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                         onDismiss = { showTtsDialog = false },
                     )
                 }
+                // Optional-features dialog — smart-turn / encoder
+                // downloads. Distinct from the TTS settings dialog
+                // because the two domains are unrelated.
+                var showFeaturesDialog by remember { mutableStateOf(false) }
+                IconButton(onClick = { showFeaturesDialog = true }) {
+                    Icon(
+                        Icons.Outlined.CloudDownload,
+                        contentDescription = "Optional features",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (showFeaturesDialog) {
+                    OptionalFeaturesDialog(
+                        smartTurnInstalled = vm.smartTurnInstalled(),
+                        encoderInstalled = vm.encoderInstalled(),
+                        activeDownload = state.activeDownload,
+                        isOnMeteredNetwork = vm.isOnMeteredNetwork(),
+                        onDownloadSmartTurn = vm::downloadSmartTurn,
+                        onDownloadEncoder = vm::downloadEncoder,
+                        onCancelDownload = vm::cancelDownload,
+                        onDismiss = { showFeaturesDialog = false },
+                    )
+                }
                 if (state.modelReady && state.messages.isNotEmpty()) {
                     IconButton(onClick = vm::clearMessages) {
                         Icon(
@@ -156,6 +180,11 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     modelReady = state.modelReady,
                     isLoading = state.isLoading,
                     error = state.error,
+                    activeDownload = state.activeDownload,
+                    activeModel = state.activeModel,
+                    isOnMeteredNetwork = vm::isOnMeteredNetwork,
+                    onDownload = vm::downloadActiveModel,
+                    onCancelDownload = vm::cancelDownload,
                     onSuggestion = vm::sendMessage,
                 )
                 else -> MessageList(
@@ -262,12 +291,23 @@ private fun EmptyState(
     modelReady: Boolean,
     isLoading: Boolean,
     error: String?,
+    activeDownload: ActiveDownload?,
+    activeModel: ModelProfile,
+    isOnMeteredNetwork: () -> Boolean,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Anchor content to TOP (not centered) so it stays in place when the available
-    // height changes due to keyboard show/hide — `Arrangement.Center` would re-center
-    // each frame as the column shrinks, making the content appear to shift up/down.
+    // "Model file not found" is the recoverable error the in-app
+    // downloader handles. Any other error keeps the original red-text
+    // path. Loose substring match is sufficient — the message comes
+    // from ChatViewModel.loadModel() and is stable.
+    val isMissingModel = error?.contains("not found", ignoreCase = true) == true &&
+        activeModel.downloadUrl != null
+    val downloading = activeDownload != null && activeDownload.errorMessage == null
+    val downloadFailed = activeDownload?.errorMessage != null
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -296,6 +336,15 @@ private fun EmptyState(
             fontWeight = FontWeight.SemiBold,
         )
         val subtitle = when {
+            downloading && activeDownload != null -> {
+                val total = activeDownload.totalBytes
+                val read = activeDownload.bytesRead
+                val pct = if (total != null && total > 0) " · ${(read * 100 / total)}%" else ""
+                "Downloading ${activeDownload.label}$pct"
+            }
+            downloadFailed && activeDownload != null ->
+                "Download failed: ${activeDownload.errorMessage}"
+            isMissingModel -> "${activeModel.displayName} not installed"
             error != null -> "Model load failed: $error"
             !modelReady && isLoading -> "Loading ${Models.current.displayName}"
             else -> "${Models.current.displayName} · On-device"
@@ -303,14 +352,31 @@ private fun EmptyState(
         Text(
             subtitle,
             style = MaterialTheme.typography.bodySmall,
-            color = if (error != null) MaterialTheme.colorScheme.error
+            color = if (downloadFailed || (error != null && !isMissingModel))
+                MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.outline,
         )
-        if (!modelReady && isLoading) {
+        if (!modelReady && isLoading && !downloading && !isMissingModel) {
             Spacer(Modifier.height(16.dp))
             CircularProgressIndicator(
                 modifier = Modifier.size(24.dp),
                 strokeWidth = 2.dp,
+            )
+        }
+        if (downloading && activeDownload != null) {
+            Spacer(Modifier.height(12.dp))
+            DownloadProgressPanel(
+                bytesRead = activeDownload.bytesRead,
+                totalBytes = activeDownload.totalBytes,
+                onCancel = onCancelDownload,
+            )
+        } else if (isMissingModel || downloadFailed) {
+            Spacer(Modifier.height(16.dp))
+            DownloadCallToAction(
+                profile = activeModel,
+                isMetered = isOnMeteredNetwork(),
+                isRetry = downloadFailed,
+                onDownload = onDownload,
             )
         }
         Spacer(Modifier.height(32.dp))
@@ -327,6 +393,90 @@ private fun EmptyState(
             )
         }
     }
+}
+
+@Composable
+private fun DownloadCallToAction(
+    profile: ModelProfile,
+    isMetered: Boolean,
+    isRetry: Boolean,
+    onDownload: () -> Unit,
+) {
+    val sizeLabel = profile.approximateBytes
+        .takeIf { it > 0 }
+        ?.let { humanReadableBytes(it) }
+        ?: ""
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Button(onClick = onDownload, modifier = Modifier.fillMaxWidth()) {
+            val verb = if (isRetry) "Retry download" else "Download"
+            val tail = if (sizeLabel.isNotEmpty()) " ($sizeLabel)" else ""
+            Text("$verb ${profile.displayName}$tail")
+        }
+        if (isMetered) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Cellular network detected — this will count against your data plan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadProgressPanel(
+    bytesRead: Long,
+    totalBytes: Long?,
+    onCancel: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (totalBytes != null && totalBytes > 0) {
+            LinearProgressIndicator(
+                progress = { (bytesRead.toFloat() / totalBytes).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.height(6.dp))
+        val label = if (totalBytes != null && totalBytes > 0) {
+            "${humanReadableBytes(bytesRead)} of ${humanReadableBytes(totalBytes)}"
+        } else {
+            humanReadableBytes(bytesRead)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Keep this screen on; download pauses if the app is closed and resumes on retry.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+        )
+    }
+}
+
+private fun humanReadableBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var v = bytes.toDouble() / 1024.0
+    var unitIdx = 0
+    while (v >= 1024.0 && unitIdx < units.lastIndex) {
+        v /= 1024.0
+        unitIdx++
+    }
+    return if (v >= 100.0) "%.0f %s".format(v, units[unitIdx])
+    else "%.1f %s".format(v, units[unitIdx])
 }
 
 // ---------------------------------------------------------------------------

@@ -315,6 +315,17 @@ class SmartTurnClassifier(
 
         const val DIR_NAME = "smart_turn"
         const val MODEL_FILE_NAME = "model.onnx"
+        /** Alias for [MODEL_FILE_NAME] used by the in-app downloader. */
+        const val MODEL_FILE: String = MODEL_FILE_NAME
+        /**
+         * HuggingFace `resolve/main` direct-download URL for the
+         * smart-turn-v3.1 int8 ONNX. Used by `ChatViewModel.downloadSmartTurn`.
+         * Verified accessible via HEAD on 2026-05-01.
+         */
+        const val DOWNLOAD_URL =
+            "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.1-cpu.onnx"
+        /** Approximate size in bytes — for the download UI's progress %. */
+        const val APPROXIMATE_BYTES: Long = 8_679_180L
         private const val MEL_FILTERS_ASSET = "smart_turn/mel_filters_80x201.bin"
 
         // All values are LOCKED to the Whisper Tiny preprocessing parameters

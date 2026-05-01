@@ -21,6 +21,21 @@ data class ModelProfile(
     val maxTokens: Int,
     /** Sampling defaults — usually fine to leave at the model's recommended values. */
     val sampler: SamplerProfile = SamplerProfile(),
+    /**
+     * HuggingFace `resolve/main` direct-download URL for the file. Used by
+     * the in-app downloader (`engine/Downloader.kt`) when the model is
+     * missing — `adb push` is still supported as a power-user path. Null
+     * means "no in-app downloader for this profile".
+     */
+    val downloadUrl: String? = null,
+    /**
+     * Approximate size in bytes for the download UI's progress percentage
+     * and the "X.X GB will be downloaded" warning text. Reported via the
+     * server's Content-Length header if [downloadUrl] is set, but having
+     * a baked-in estimate keeps the UI from flickering during the brief
+     * pre-headers window.
+     */
+    val approximateBytes: Long = 0L,
 )
 
 data class SamplerProfile(
@@ -39,12 +54,16 @@ object Models {
         displayName = "Gemma 4 E2B",
         fileName = "gemma-4-E2B-it.litertlm",
         maxTokens = 4000,
+        downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+        approximateBytes = 2_583_085_056L, // ~2.4 GB; verified via HEAD 2026-05-01
     )
 
     val GEMMA_4_E4B: ModelProfile = ModelProfile(
         displayName = "Gemma 4 E4B",
         fileName = "gemma-4-E4B-it.litertlm",
         maxTokens = 4000,
+        downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+        approximateBytes = 3_654_467_584L, // ~3.4 GB; verified via HEAD 2026-05-01
     )
 
     /** Order matters — this is the order shown in the picker dropdown. */

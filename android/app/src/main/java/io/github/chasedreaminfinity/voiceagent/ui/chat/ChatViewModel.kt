@@ -2,6 +2,7 @@ package io.github.chasedreaminfinity.voiceagent.ui.chat
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -11,6 +12,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.chasedreaminfinity.voiceagent.BuildConfig
 import io.github.chasedreaminfinity.voiceagent.VoiceAgentApp
 import io.github.chasedreaminfinity.voiceagent.engine.AgentEngine
+import io.github.chasedreaminfinity.voiceagent.engine.Downloader
 import io.github.chasedreaminfinity.voiceagent.engine.HistoryTurn
 import io.github.chasedreaminfinity.voiceagent.engine.LlmEngine
 import io.github.chasedreaminfinity.voiceagent.engine.ModelProfile
@@ -24,6 +26,7 @@ import io.github.chasedreaminfinity.voiceagent.voice.ElevenLabsModels
 import io.github.chasedreaminfinity.voiceagent.voice.ElevenLabsVoices
 import io.github.chasedreaminfinity.voiceagent.voice.LanguageDetector
 import io.github.chasedreaminfinity.voiceagent.voice.RoutingTtsEngine
+import io.github.chasedreaminfinity.voiceagent.voice.SmartTurnClassifier
 import io.github.chasedreaminfinity.voiceagent.voice.SpeechEngine
 import io.github.chasedreaminfinity.voiceagent.voice.SentenceExtractor
 import io.github.chasedreaminfinity.voiceagent.voice.TtsEngineApi
@@ -57,6 +60,20 @@ data class ChatUiState(
     val cameraIsFront: Boolean = false,
     val activeModel: ModelProfile = Models.current,
     val availableModels: List<ModelProfile> = Models.all,
+    /**
+     * Non-null while the in-app downloader is fetching a model file.
+     * Cleared on success / failure / cancellation. Drives the
+     * EmptyState's progress UI and the optional-features dialog rows.
+     */
+    val activeDownload: ActiveDownload? = null,
+)
+
+/** Snapshot of an in-flight or just-finished model download. */
+data class ActiveDownload(
+    val label: String,
+    val bytesRead: Long,
+    val totalBytes: Long?,
+    val errorMessage: String? = null,
 )
 
 class ChatViewModel(
@@ -83,6 +100,16 @@ class ChatViewModel(
         // Auto-Backup exfil). Takes precedence over BuildConfig at
         // runtime — see RoutingTtsEngine.fromContext + reload.
         const val PREF_ELEVENLABS_API_KEY = "elevenlabs_api_key"
+
+        // Sentence-encoder download URLs (Xenova's pre-exported ONNX of
+        // sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2).
+        // Verified accessible via HEAD on 2026-05-01. Sizes also verified.
+        const val ENCODER_MODEL_URL =
+            "https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model.onnx"
+        const val ENCODER_TOKENIZER_URL =
+            "https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/tokenizer.json"
+        const val ENCODER_MODEL_BYTES = 470_268_510L
+        const val ENCODER_TOKENIZER_BYTES = 17_082_913L
 
         // Shown in the user-side bubble while AgentEngine.run(audio) pass-1
         // (transcribe) is in flight. Replaced by the onTranscript callback as
@@ -203,6 +230,211 @@ class ChatViewModel(
                 _state.update { it.copy(isLoading = false, error = e.message) }
             }
         }
+    }
+
+    /**
+     * Track the user's most-recent in-flight download Job so it can be
+     * cancelled from the UI. The same field covers Gemma + smart-turn +
+     * encoder downloads since only one runs at a time (the EmptyState
+     * Download button is hidden once the dialog's download starts and
+     * vice versa).
+     */
+    private var downloadJob: Job? = null
+
+    /**
+     * Download the currently-selected LLM model from its
+     * [ModelProfile.downloadUrl]. Resumes from any partial file. On
+     * success, automatically calls [loadModel] so the user is dropped
+     * straight into a usable chat.
+     */
+    fun downloadActiveModel() {
+        val profile = _state.value.activeModel
+        val url = profile.downloadUrl ?: run {
+            _state.update {
+                it.copy(activeDownload = ActiveDownload(
+                    label = profile.displayName,
+                    bytesRead = 0L,
+                    totalBytes = null,
+                    errorMessage = "No download URL configured for this model.",
+                ))
+            }
+            return
+        }
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val dest = java.io.File(app.getExternalFilesDir(null), profile.fileName)
+            _state.update {
+                it.copy(activeDownload = ActiveDownload(
+                    label = profile.displayName,
+                    bytesRead = 0L,
+                    totalBytes = profile.approximateBytes.takeIf { b -> b > 0 },
+                ))
+            }
+            val result = Downloader.download(url, dest) { read, total ->
+                _state.update { ui ->
+                    ui.copy(activeDownload = ui.activeDownload?.copy(
+                        bytesRead = read,
+                        totalBytes = total ?: ui.activeDownload.totalBytes,
+                    ))
+                }
+            }
+            when (result) {
+                is Downloader.Result.Success -> {
+                    _state.update { it.copy(activeDownload = null, error = null) }
+                    loadModel()
+                }
+                is Downloader.Result.Cancelled -> {
+                    _state.update { it.copy(activeDownload = null) }
+                }
+                is Downloader.Result.Failure -> {
+                    _state.update { ui ->
+                        ui.copy(activeDownload = ui.activeDownload?.copy(
+                            errorMessage = result.reason,
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Download the smart-turn classifier ONNX (~8.7 MB) into the path
+     * the engine expects. Caller (the optional-features dialog) is
+     * responsible for hiding/disabling the download row when the file
+     * already exists. The classifier picks up the new file on the next
+     * voice-mode entry without an app restart.
+     */
+    fun downloadSmartTurn() {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val dir = java.io.File(
+                app.getExternalFilesDir(null),
+                SmartTurnClassifier.DIR_NAME,
+            ).also { it.mkdirs() }
+            val dest = java.io.File(dir, SmartTurnClassifier.MODEL_FILE)
+            _state.update {
+                it.copy(activeDownload = ActiveDownload(
+                    label = "Smart-turn classifier",
+                    bytesRead = 0L,
+                    totalBytes = SmartTurnClassifier.APPROXIMATE_BYTES,
+                ))
+            }
+            val result = Downloader.download(
+                SmartTurnClassifier.DOWNLOAD_URL,
+                dest,
+            ) { read, total ->
+                _state.update { ui ->
+                    ui.copy(activeDownload = ui.activeDownload?.copy(
+                        bytesRead = read,
+                        totalBytes = total ?: ui.activeDownload.totalBytes,
+                    ))
+                }
+            }
+            handleSecondaryDownloadResult(result)
+        }
+    }
+
+    /**
+     * Download the sentence encoder (~470 MB) + tokenizer.json (~17 MB)
+     * for the optional semantic-memory retrieval path. Both files land
+     * under `<filesDir>/embeddings/`. Dependent: tokenizer downloads
+     * first so a partial-success leaves the smaller file in place.
+     */
+    fun downloadEncoder() {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val dir = java.io.File(
+                app.getExternalFilesDir(null),
+                "embeddings",
+            ).also { it.mkdirs() }
+            _state.update {
+                it.copy(activeDownload = ActiveDownload(
+                    label = "Sentence encoder",
+                    bytesRead = 0L,
+                    totalBytes = ENCODER_TOKENIZER_BYTES + ENCODER_MODEL_BYTES,
+                ))
+            }
+            // tokenizer.json (17 MB) first — small and fast.
+            var result = Downloader.download(
+                ENCODER_TOKENIZER_URL,
+                java.io.File(dir, "tokenizer.json"),
+            ) { read, _ ->
+                _state.update { ui ->
+                    ui.copy(activeDownload = ui.activeDownload?.copy(bytesRead = read))
+                }
+            }
+            if (result !is Downloader.Result.Success) {
+                handleSecondaryDownloadResult(result)
+                return@launch
+            }
+            // model.onnx (470 MB) second.
+            result = Downloader.download(
+                ENCODER_MODEL_URL,
+                java.io.File(dir, "model.onnx"),
+            ) { read, _ ->
+                _state.update { ui ->
+                    ui.copy(activeDownload = ui.activeDownload?.copy(
+                        bytesRead = ENCODER_TOKENIZER_BYTES + read,
+                    ))
+                }
+            }
+            handleSecondaryDownloadResult(result)
+        }
+    }
+
+    /** Cancel any in-flight download and clear UI state. */
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _state.update { it.copy(activeDownload = null) }
+    }
+
+    /**
+     * Common terminal handler for downloads that don't trigger a
+     * model reload (smart-turn, encoder). On success, just clear the
+     * UI; on failure, keep the panel up with the error so the user
+     * can retry.
+     */
+    private fun handleSecondaryDownloadResult(result: Downloader.Result) {
+        when (result) {
+            is Downloader.Result.Success ->
+                _state.update { it.copy(activeDownload = null) }
+            is Downloader.Result.Cancelled ->
+                _state.update { it.copy(activeDownload = null) }
+            is Downloader.Result.Failure ->
+                _state.update { ui ->
+                    ui.copy(activeDownload = ui.activeDownload?.copy(
+                        errorMessage = result.reason,
+                    ))
+                }
+        }
+    }
+
+    /** Detect whether the active connection is metered (cellular). */
+    fun isOnMeteredNetwork(): Boolean {
+        val cm = getApplication<Application>()
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        return cm?.isActiveNetworkMetered ?: false
+    }
+
+    /** True when smart-turn ONNX is on disk (the engine reads lazily). */
+    fun smartTurnInstalled(): Boolean {
+        val app = getApplication<Application>()
+        return java.io.File(
+            java.io.File(app.getExternalFilesDir(null), SmartTurnClassifier.DIR_NAME),
+            SmartTurnClassifier.MODEL_FILE,
+        ).exists()
+    }
+
+    /** True when the encoder ONNX + tokenizer are both on disk. */
+    fun encoderInstalled(): Boolean {
+        val app = getApplication<Application>()
+        val dir = java.io.File(app.getExternalFilesDir(null), "embeddings")
+        return java.io.File(dir, "model.onnx").exists() &&
+            java.io.File(dir, "tokenizer.json").exists()
     }
 
     /**
