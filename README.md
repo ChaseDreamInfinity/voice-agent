@@ -1,6 +1,6 @@
 # Voice Agent
 
-On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS goes through a three-backend routing layer with an in-app settings dialog: [ElevenLabs](https://elevenlabs.io) cloud streaming (default when an API key is configured), on-device [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) ONNX for English (wired up but feature-flagged off via `RoutingTtsEngine.KOKORO_ENABLED = false`), and Android `TextToSpeech` as the fallback floor. Agentic tool-calling (time, arithmetic, navigation, plus tiered memory tools), durable Room-backed memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
+On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS uses [ElevenLabs](https://elevenlabs.io) cloud streaming (default when an API key is configured) with Android `TextToSpeech` as an automatic fallback when the cloud path is unreachable. Agentic tool-calling (time, arithmetic, navigation, plus tiered memory tools), durable Room-backed memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
 > **Status:** early. Push-to-talk, text chat, and a hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies) work end-to-end on a Snapdragon 8 Elite. Barge-in works during both THINKING and SPEAKING: THINKING-phase interrupts cancel immediately; SPEAKING-phase interrupts are filtered by an on-device smart-turn classifier (backchannel vs. real interrupt), with a 2 s sustained-voicing fast-path as a fallback when the model file isn't present. iOS port is deferred.
 
@@ -9,7 +9,8 @@ On-device voice assistant for Android. Push-to-talk text mode uses Android `Spee
 - **Voice-conversation mode** (hands-free): mic stays open through the assistant's reply; barge-in works mid-TTS, filtered by an on-device smart-turn classifier so backchannels like "uh-huh" don't interrupt.
 - **Push-to-talk text mode**: tap-to-talk via Android `SpeechRecognizer`; silent text reply.
 - **Optional vision channel**: in voice-conversation mode, toggle the camera on and ask spoken questions about the lens view ("what is this?"); a single CameraX frame is threaded into the LLM alongside the transcript.
-- **Multilingual TTS**: language detected from each reply via on-device ML Kit; voice routed to ElevenLabs (default), Kokoro (English-only, on-device, currently feature-flagged off), or Android `TextToSpeech` (fallback floor).
+- **Multilingual + code-switched input**: in voice-conversation mode the audio goes directly into Gemma 4's multimodal input, so the model handles the language and accent natively — including switching languages mid-conversation or mixing languages within a single utterance. ML Kit on-device language ID picks the matching TTS voice for each reply.
+- **Multilingual TTS**: language detected from each reply via on-device ML Kit; voice routed to ElevenLabs (default) with Android `TextToSpeech` as an automatic fallback.
 - **In-app TTS settings**: Tune-icon button in the top app bar opens a dialog to enter an ElevenLabs API key, switch backend (ElevenLabs / system), pick an ElevenLabs voice (4 multilingual presets), and pick an ElevenLabs model (`eleven_v3` default for expressiveness, or `eleven_turbo_v2_5` for low-latency).
 - **In-app model downloader**: a CloudDownload icon in the top bar opens an optional-features dialog with one-tap downloads for the smart-turn classifier (~8.7 MB) and the sentence encoder (~487 MB); a "Download Gemma 4 E4B" CTA appears on first launch when the model file is missing.
 - **Agentic tool-calling**: the model can call built-in tools (`getCurrentTime`, `calculate`, `navigateTo`) and memory tools (`rememberFact`, `forgetFact`, `noteThis`, `recallFact`) mid-turn.
@@ -39,7 +40,7 @@ voice-agent/
 
 ## Setup
 
-The app needs two things to run end-to-end: an installed APK and a Gemma model file on the device. The model can be downloaded directly in the app (recommended) or pushed via `adb` (power-user path). ElevenLabs cloud TTS, the smart-turn classifier, the sentence encoder, and the on-device Kokoro voice are all optional — fail-open with explicit graceful degradation when not present.
+The app needs two things to run end-to-end: an installed APK and a Gemma model file on the device. The model can be downloaded directly in the app (recommended) or pushed via `adb` (power-user path). ElevenLabs cloud TTS, the smart-turn classifier, and the sentence encoder are all optional — fail-open with explicit graceful degradation when not present.
 
 ### Build the APK
 
@@ -111,29 +112,6 @@ adb push tokenizer.json \
 
 The encoder loads lazily on first use. New `rememberFact` writes get embedded automatically; existing facts are backfilled in the background once the encoder is loaded.
 
-### Push the Kokoro English voice (optional, currently feature-flagged off)
-
-The on-device Kokoro path is wired up but disabled by default — set `RoutingTtsEngine.KOKORO_ENABLED = true` in `voice/RoutingTtsEngine.kt` to re-enable. With the flag off, English routes to Android `TextToSpeech` like every other locale and the Kokoro init (model load + warm-up) is skipped entirely. With the flag on, pushing Kokoro-82M opts the English path over to an on-device ONNX voice model — runs fully on-device, no cloud. CJK and other non-English locales continue to use system TTS regardless of the flag.
-
-```bash
-# Kokoro acoustic model (~86 MB) and one voice from onnx-community/Kokoro-82M-v1.0-ONNX
-adb push model.onnx \
-  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/model.onnx
-adb push voices/af_heart.bin \
-  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/voices/af_heart.bin
-adb push vocab.json \
-  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/vocab.json
-
-# Phoneme dictionary (word → IPA; from lookbe/open-phonemizer-onnx or any
-# compatible en_us phoneme dict keyed by language block)
-adb push phoneme_dict.json \
-  /sdcard/Android/data/io.github.chasedreaminfinity.voiceagent/files/kokoro/phoneme_dict.json
-```
-
-If any of those files are missing or fail to load, the routing layer silently falls back to `TextToSpeech` for English — same fail-open contract as the encoder. The routing decision is made at first-sentence language detection time, so English voice-mode replies pick Kokoro, Chinese / Japanese / etc. continue to use the system voice.
-
-Light text normalization runs only on the Kokoro path (currencies, percentages, ordinals, abbreviations, URLs, etc.) — system TTS does its own. See `voice/EnglishTextNormalizer.kt` for scope.
-
 ## Using the app
 
 **First launch.** The app requests microphone and camera permissions up front. Either denial degrades the corresponding feature gracefully (the camera-toggle button hides; the voice modes show an error toast). If the LLM model file isn't on the device yet, the chat home screen shows a "Download Gemma 4 E4B (3.4 GB)" button — tap it to fetch the model in-app, or push it via `adb` (see Setup above).
@@ -165,7 +143,7 @@ cd android
 ~/.gradle/wrapper/dists/gradle-8.13-bin/*/gradle-8.13/bin/gradle testDebugUnitTest
 ```
 
-216 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), HTTP Range-resume downloader (DownloaderTest: Content-Range parsing, RFC 7233 `*` total, malformed inputs), TTS sentence-splitting including clause-level chunking (SentenceExtractorTest), English text normalization for Kokoro (numbers, currencies, ordinals, time, year, abbreviations, URLs — EnglishTextNormalizerTest + EnglishNormalizerRealisticTest), Kokoro phoneme tokenizer, OOV G2P (KokoroPhonemizerOovTest), TTS routing layer (three-backend: ElevenLabs / Kokoro / System, per-turn sticky fallback, setOnDone forwarding — RoutingTtsEngineTest), ElevenLabs engine (blank-key fail-open, JSON body shape including default `eleven_v3` model id, idempotent setVoiceId / setModelId / setApiKey, carry-byte streaming for odd-byte chunked reads — ElevenLabsTtsEngineTest), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization, embedding index + semantic retrieval, JSON→Room migration. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
+216 JVM unit tests, no emulator or device required. Coverage areas: AgentEngine ↔ LlmEngine wiring (text, audio two-pass, audio+image two-pass), WAV header construction (LlmEngineTest), HTTP Range-resume downloader (DownloaderTest: Content-Range parsing, RFC 7233 `*` total, malformed inputs), TTS sentence-splitting including clause-level chunking (SentenceExtractorTest), TTS routing layer (per-turn sticky fallback, setOnDone forwarding — RoutingTtsEngineTest), ElevenLabs engine (blank-key fail-open, JSON body shape including default `eleven_v3` model id, idempotent setVoiceId / setModelId / setApiKey, carry-byte streaming for odd-byte chunked reads — ElevenLabsTtsEngineTest), arithmetic-tool parser, BuiltinTools shape, memory store tier CRUD, MemoryTools normalization, embedding index + semantic retrieval, JSON→Room migration. (Tool-call dispatch itself is owned by the LiteRT-LM SDK and is exercised on-device.)
 
 ## Architecture
 
@@ -186,11 +164,10 @@ provenance and replacement instructions.
 Runtime dependencies pulled via Gradle (LiteRT-LM, ONNX Runtime, android-vad,
 Compose, Room, CameraX, kotlinx, DJL tokenizers, ML Kit Language ID,
 JTransforms) are listed with their respective licenses in [`NOTICE`](NOTICE).
-The model weights (Gemma 4, smart-turn, Kokoro, sentence encoder) are
+The model weights (Gemma 4, smart-turn, sentence encoder) are
 **not** bundled in this repo or in the APK — the app's in-app
-downloader fetches Gemma, smart-turn, and the sentence encoder on
-demand; Kokoro is currently `adb push`-only. See [`NOTICE`](NOTICE)
-for upstream attribution and licenses.
+downloader fetches them on demand. See [`NOTICE`](NOTICE) for
+upstream attribution and licenses.
 
 ## License
 
