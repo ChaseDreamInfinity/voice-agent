@@ -5,7 +5,7 @@ kotlin = "2.3.0"
 # version no longer 1:1-tracks Kotlin's, so a minor mismatch with our
 # pinned 2.3.0 Kotlin is expected. Verified to compile Room codegen.
 ksp = "2.3.7"
-compose-bom = "2025.04.00"
+compose-bom = "2026.04.01"
 litertlm = "0.10.2"
 android-vad = "2.0.10"
 kotlinx-serialization = "1.7.3"
