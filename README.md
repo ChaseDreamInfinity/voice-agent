@@ -1,5 +1,9 @@
 # Voice Agent
 
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Platform: Android](https://img.shields.io/badge/platform-Android%2014%2B-3DDC84.svg)](#hardware-requirements)
+[![Hardware: Snapdragon](https://img.shields.io/badge/hardware-Snapdragon%208%20Gen%202%2B-orange.svg)](#hardware-requirements)
+
 On-device voice assistant for Android. Push-to-talk text mode uses Android `SpeechRecognizer`; voice-conversation mode feeds raw audio directly into Gemma's multimodal input (fully on-device, no cloud STT). An opt-in vision channel in voice-conversation mode lets the user ask spoken questions about the camera view ("what is this?") — a single CameraX frame is threaded into pass 2 of the agent loop alongside the transcript. On-device LLM is Gemma 4 E4B (default) via [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), running on the device's GPU. TTS uses [ElevenLabs](https://elevenlabs.io) cloud streaming (default when an API key is configured) with Android `TextToSpeech` as an automatic fallback when the cloud path is unreachable. Agentic tool-calling (time, arithmetic, navigation, plus tiered memory tools), durable Room-backed memory store, and a Compose chat UI. The underlying LLM is swappable at runtime via the in-app picker or at build time via `engine/ModelProfile.kt`.
 
 > **Status:** early. Push-to-talk, text chat, and a hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies) work end-to-end on a Snapdragon 8 Elite. Barge-in works during both THINKING and SPEAKING: THINKING-phase interrupts cancel immediately; SPEAKING-phase interrupts are filtered by an on-device smart-turn classifier (backchannel vs. real interrupt), with a 2 s sustained-voicing fast-path as a fallback when the model file isn't present. iOS port is deferred.
