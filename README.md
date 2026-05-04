@@ -4,6 +4,18 @@ On-device voice assistant for Android. Push-to-talk text mode uses Android `Spee
 
 > **Status:** early. Push-to-talk, text chat, and a hands-free voice-conversation mode (on-device transcription + optional camera input + TTS replies) work end-to-end on a Snapdragon 8 Elite. Barge-in works during both THINKING and SPEAKING: THINKING-phase interrupts cancel immediately; SPEAKING-phase interrupts are filtered by an on-device smart-turn classifier (backchannel vs. real interrupt), with a 2 s sustained-voicing fast-path as a fallback when the model file isn't present. iOS port is deferred.
 
+## Screenshots
+
+<table>
+<tr>
+<td align="center" width="20%"><img src="docs/media/screenshots/01-empty-state.png" alt="Chat home" /><br/><sub>Chat home</sub></td>
+<td align="center" width="20%"><img src="docs/media/screenshots/02-chat-tool-call.png" alt="Tool calling" /><br/><sub>Tool calling</sub></td>
+<td align="center" width="20%"><img src="docs/media/screenshots/03-voice-mode.png" alt="Voice-conversation mode" /><br/><sub>Voice mode</sub></td>
+<td align="center" width="20%"><img src="docs/media/screenshots/04-tts-settings.png" alt="TTS settings dialog" /><br/><sub>TTS settings</sub></td>
+<td align="center" width="20%"><img src="docs/media/screenshots/05-optional-features.png" alt="Optional features dialog" /><br/><sub>Optional features</sub></td>
+</tr>
+</table>
+
 ## What it does
 
 - **Voice-conversation mode** (hands-free): mic stays open through the assistant's reply; barge-in works mid-TTS, filtered by an on-device smart-turn classifier so backchannels like "uh-huh" don't interrupt.
